@@ -74,6 +74,7 @@ export default function UnitEncyclopedia({ units }: Props) {
     const q = query.trim().toLowerCase();
     return units
       .filter((u) => {
+        if (u.skillNames.length === 0) return false;
         if (gradeFilter !== "ALL" && u.grade !== gradeFilter) return false;
         if (campFilter !== "ALL" && u.camp !== campFilter) return false;
         if (roleFilter !== "ALL" && u.role !== roleFilter) return false;
