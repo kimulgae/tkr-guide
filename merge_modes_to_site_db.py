@@ -3,9 +3,11 @@ from pathlib import Path
 
 JSON_DIR = Path(r"D:\threec3\tables_json")
 # D:\threec3\site_db.json 또는 D:\threec3\src\data\site_db.json 자동 탐색
+SCRIPT_DIR = Path(__file__).resolve().parent
 CANDIDATE_DB_PATHS = [
+    SCRIPT_DIR / "src" / "data" / "site_db.json",
+    Path(r"D:\tkr-guide\src\data\site_db.json"),
     Path(r"D:\threec3\site_db.json"),
-    Path(r"D:\threec3\src\data\site_db.json"),
 ]
 
 

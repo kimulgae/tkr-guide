@@ -712,7 +712,8 @@ export default function DeckSimulator({
 
     const allyDefRed = Math.min(0.7, allySurvival.totalDef / (allySurvival.totalDef + Math.max(1, sc.allyKa || 100)));
     const takenPerHit = bossAtk * (1 - allyDefRed);
-    const partyEffectiveHp = allySurvival.totalHp * 15 * (1 + analysis.healUnits.length * 0.3);
+    const healProviderCount = analysis.statusMatrix.find((x) => x.key === "heal")?.providers.length ?? 0;
+    const partyEffectiveHp = allySurvival.totalHp * 15 * (1 + healProviderCount * 0.3);
     const surviveHits = takenPerHit > 0 ? partyEffectiveHp / takenPerHit : 999;
     const canSurvive = surviveHits >= 6;
 
@@ -736,7 +737,7 @@ export default function DeckSimulator({
   }, [
     mode, scales, stageNum, clashTier, clashWave, trialFloor, overlordTier,
     timeLimitSec, profile.arpenPct, recvRedPct, activeStageData, activeClashWaves,
-    activeHegemonPhases, stageLogCurves, dpsMetrics.totalDps, allySurvival, analysis.healUnits.length,
+    activeHegemonPhases, stageLogCurves, dpsMetrics.totalDps, allySurvival, analysis.statusMatrix,
   ]);
 
   const filterOptions = useMemo(() => {
