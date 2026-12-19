@@ -1,7 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { analyzeDeck } from "@/lib/synergy";
+import {
+  DeckSlot,
+  analyzeDeck,
+  getBaseCost,
+  getEffectiveCost,
+} from "@/lib/synergy";
 import {
   GRADE_ORDER,
   SiteDB,
@@ -17,11 +22,13 @@ interface Props {
   banners: SiteDB["banners"];
 }
 
+const MAX_SLOTS = 7;
+
 function SmallIcon({ icon, alt }: { icon: string; alt: string }) {
   const [err, setErr] = useState(false);
   if (!icon || err) {
     return (
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-[11px] font-bold text-slate-400 sm:h-12 sm:w-12 sm:text-xs">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-[11px] font-bold text-slate-400 sm:h-11 sm:w-11">
         {alt.slice(0, 2)}
       </div>
     );
@@ -31,23 +38,25 @@ function SmallIcon({ icon, alt }: { icon: string; alt: string }) {
       src={`/icons/${icon}.png`}
       alt={alt}
       onError={() => setErr(true)}
-      className="h-10 w-10 shrink-0 rounded-xl border border-slate-700 bg-slate-900 object-cover sm:h-12 sm:w-12"
+      className="h-10 w-10 shrink-0 rounded-xl border border-slate-700 bg-slate-900 object-cover sm:h-11 sm:w-11"
     />
   );
 }
 
 export default function DeckSimulator({ units, banners }: Props) {
-  const [slots, setSlots] = useState<(Unit | null)[]>([
-    null,
-    null,
-    null,
-    null,
-    null,
-  ]);
-  const [maxCost, setMaxCost] = useState<number>(40);
+  const [slots, setSlots] = useState<(DeckSlot | null)[]>(
+    Array(MAX_SLOTS).fill(null)
+  );
+  const [maxCost, setMaxCost] = useState<number>(45);
+  const [defaultFiveStar, setDefaultFiveStar] = useState<boolean>(false);
   const [query, setQuery] = useState("");
   const [tendencyFilter, setTendencyFilter] = useState("ALL");
   const [gradeFilter, setGradeFilter] = useState("ALL");
+
+  const validUnits = useMemo(
+    () => units.filter((u) => u.skillNames.length > 0),
+    [units]
+  );
 
   const analysis = useMemo(
     () => analyzeDeck(slots, maxCost, banners),
@@ -55,23 +64,26 @@ export default function DeckSimulator({ units, banners }: Props) {
   );
 
   const selectedIds = useMemo(
-    () => new Set(slots.filter((u): u is Unit => u !== null).map((u) => u.id)),
+    () =>
+      new Set(
+        slots.filter((s): s is DeckSlot => s !== null).map((s) => s.unit.id)
+      ),
     [slots]
   );
 
   const filterOptions = useMemo(() => {
-    const grades = Array.from(new Set(units.map((u) => u.grade))).sort(
+    const grades = Array.from(new Set(validUnits.map((u) => u.grade))).sort(
       (a, b) => (GRADE_ORDER[b] ?? 0) - (GRADE_ORDER[a] ?? 0)
     );
     const tendencies = Array.from(
-      new Set(units.flatMap((u) => u.tendency).filter(Boolean))
+      new Set(validUnits.flatMap((u) => u.tendency).filter(Boolean))
     );
     return { grades, tendencies };
-  }, [units]);
+  }, [validUnits]);
 
   const pool = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return units
+    return validUnits
       .filter((u) => {
         if (gradeFilter !== "ALL" && u.grade !== gradeFilter) return false;
         if (tendencyFilter !== "ALL" && !u.tendency.includes(tendencyFilter))
@@ -92,13 +104,13 @@ export default function DeckSimulator({ units, banners }: Props) {
       .sort(
         (a, b) =>
           (GRADE_ORDER[b.grade] ?? 0) - (GRADE_ORDER[a.grade] ?? 0) ||
-          b.cost - a.cost ||
+          getBaseCost(b) - getBaseCost(a) ||
           a.name.localeCompare(b.name, "ko")
       );
-  }, [units, query, gradeFilter, tendencyFilter]);
+  }, [validUnits, query, gradeFilter, tendencyFilter]);
 
   const toggleUnit = (unit: Unit) => {
-    const existIdx = slots.findIndex((s) => s?.id === unit.id);
+    const existIdx = slots.findIndex((s) => s?.unit.id === unit.id);
     if (existIdx !== -1) {
       const next = [...slots];
       next[existIdx] = null;
@@ -108,7 +120,10 @@ export default function DeckSimulator({ units, banners }: Props) {
     const emptyIdx = slots.findIndex((s) => s === null);
     if (emptyIdx === -1) return;
     const next = [...slots];
-    next[emptyIdx] = unit;
+    next[emptyIdx] = {
+      unit,
+      isFiveStar: unit.grade === "Legendary" ? defaultFiveStar : false,
+    };
     setSlots(next);
   };
 
@@ -118,7 +133,28 @@ export default function DeckSimulator({ units, banners }: Props) {
     setSlots(next);
   };
 
-  const clearDeck = () => setSlots([null, null, null, null, null]);
+  const toggleSlotFiveStar = (idx: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const target = slots[idx];
+    if (!target || target.unit.grade !== "Legendary") return;
+    const next = [...slots];
+    next[idx] = { ...target, isFiveStar: !target.isFiveStar };
+    setSlots(next);
+  };
+
+  const toggleAllLegendaryFiveStar = () => {
+    const nextState = !defaultFiveStar;
+    setDefaultFiveStar(nextState);
+    setSlots((prev) =>
+      prev.map((s) =>
+        s && s.unit.grade === "Legendary"
+          ? { ...s, isFiveStar: nextState }
+          : s
+      )
+    );
+  };
+
+  const clearDeck = () => setSlots(Array(MAX_SLOTS).fill(null));
 
   const costRatio = Math.min(
     100,
@@ -131,25 +167,36 @@ export default function DeckSimulator({ units, banners }: Props) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100">
-            덱 시뮬레이터
+            덱 시뮬레이터 (최대 7인)
           </h1>
           <p className="text-sm text-slate-400">
-            5인 편성 시 기(Cost) 상한, 특성 5인 대군기, 상태이상 연계를 자동으로 계산합니다.
+            관우(기 6) 및 전설 5성(요구 기 -1) 규칙이 자동 반영됩니다.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={toggleAllLegendaryFiveStar}
+            className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              defaultFiveStar
+                ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                : "border-slate-700/80 bg-[#0f1624] text-slate-300 hover:border-slate-500"
+            }`}
+          >
+            ★ 전설 일괄 5성 ({defaultFiveStar ? "ON" : "OFF"})
+          </button>
+
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1624] px-3 py-1.5 text-xs">
             <span className="text-slate-400">기 상한</span>
             <input
               type="number"
               min={10}
-              max={60}
+              max={80}
               value={maxCost}
-              onChange={(e) => setMaxCost(Number(e.target.value) || 40)}
+              onChange={(e) => setMaxCost(Number(e.target.value) || 45)}
               className="w-12 rounded bg-[#090d16] px-1.5 py-0.5 text-center font-bold text-amber-300 focus:outline-none"
             />
-            {[39, 40, 45].map((preset) => (
+            {[40, 45, 50].map((preset) => (
               <button
                 key={preset}
                 onClick={() => setMaxCost(preset)}
@@ -168,17 +215,18 @@ export default function DeckSimulator({ units, banners }: Props) {
             onClick={clearDeck}
             className="rounded-xl border border-slate-700/80 bg-[#0f1624] px-3 py-2 text-xs text-slate-300 hover:border-slate-500 hover:text-white"
           >
-            덱 비우기
+            비우기
           </button>
         </div>
       </div>
 
-      {/* 5인 덱 슬롯 */}
+      {/* 7인 덱 슬롯 */}
       <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-3.5 sm:p-4">
-        {/* 기(Cost) 게이지 */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-300">편성 기(Cost)</span>
+            <span className="font-medium text-slate-300">
+              편성 기(Cost) · {slots.filter(Boolean).length} / {MAX_SLOTS}명
+            </span>
             <span
               className={`font-bold ${
                 analysis.isOverCost ? "text-rose-400" : "text-amber-300"
@@ -198,57 +246,57 @@ export default function DeckSimulator({ units, banners }: Props) {
           </div>
         </div>
 
-        {/* 슬롯 카드 5칸 (모바일 1줄 압축) */}
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5">
-          {slots.map((unit, idx) => {
-            if (!unit) {
+        {/* 슬롯 카드 7칸 (모바일 4열 / PC 7열) */}
+        <div className="grid grid-cols-4 gap-2 lg:grid-cols-7">
+          {slots.map((slot, idx) => {
+            if (!slot) {
               return (
                 <div
                   key={idx}
-                  className="flex h-20 flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/80 bg-[#090d16]/60 text-[11px] text-slate-500 sm:h-28 sm:text-xs"
+                  className="flex h-28 flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/80 bg-[#090d16]/60 text-xs text-slate-500"
                 >
-                  <span>{idx + 1}</span>
-                  <span className="mt-0.5 hidden text-[11px] text-slate-600 sm:inline">
-                    아래에서 선택
-                  </span>
+                  <span>슬롯 {idx + 1}</span>
                 </div>
               );
             }
+            const { unit, isFiveStar } = slot;
             const gm = getGradeMeta(unit.grade);
+            const effCost = getEffectiveCost(unit, isFiveStar);
+            const isLegendary = unit.grade === "Legendary";
+
             return (
               <div
                 key={unit.id}
                 onClick={() => removeSlot(idx)}
                 title="클릭하여 제거"
-                className={`relative flex h-20 cursor-pointer flex-col items-center justify-center rounded-xl border bg-[#090d16] p-1.5 text-center transition hover:border-rose-400/70 active:scale-95 sm:h-28 sm:items-start sm:justify-between sm:p-3 sm:text-left ${gm.border}`}
+                className={`relative flex h-28 cursor-pointer flex-col items-center justify-between rounded-xl border bg-[#090d16] p-2 text-center transition hover:border-rose-400/70 active:scale-95 ${gm.border}`}
               >
-                <div className="flex flex-col items-center gap-1 sm:flex-row sm:gap-2.5">
-                  <SmallIcon icon={unit.icon} alt={unit.name} />
-                  <div className="min-w-0">
-                    <div className="max-w-[56px] truncate text-[11px] font-bold text-slate-100 sm:max-w-none sm:text-sm">
-                      {unit.name}
-                    </div>
-                    <div className="hidden text-[11px] text-slate-400 sm:block">
-                      {tRole(unit.role)} ·{" "}
-                      <span className="text-amber-300">기 {unit.cost}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 모바일 전용 우상단 코스트 배지 */}
-                <span className="absolute right-1 top-1 rounded bg-slate-900/90 px-1 text-[9px] font-bold text-amber-300 sm:hidden">
-                  {unit.cost}
+                <span className="absolute right-1.5 top-1.5 rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                  기 {effCost}
                 </span>
 
-                <div className="hidden flex-wrap gap-1 sm:flex">
-                  {unit.tendency.map((t) => (
-                    <span
-                      key={t}
-                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300"
+                <SmallIcon icon={unit.icon} alt={unit.name} />
+
+                <div className="w-full">
+                  <div className="truncate text-xs font-bold text-slate-100">
+                    {unit.name}
+                  </div>
+                  {isLegendary ? (
+                    <button
+                      onClick={(e) => toggleSlotFiveStar(idx, e)}
+                      className={`mt-1 w-full rounded px-1 py-0.5 text-[10px] font-bold transition ${
+                        isFiveStar
+                          ? "bg-amber-400 text-slate-950"
+                          : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                      }`}
                     >
-                      #{tTendency(t)}
-                    </span>
-                  ))}
+                      {isFiveStar ? "★ 5성 (기-1)" : "☆ 5성 적용"}
+                    </button>
+                  ) : (
+                    <div className="mt-1 text-[10px] text-slate-500">
+                      {tRole(unit.role)}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -258,7 +306,6 @@ export default function DeckSimulator({ units, banners }: Props) {
 
       {/* 실시간 시너지 분석 대시보드 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* 좌측: 특성 & 대군기 시너지 */}
         <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4">
           <h2 className="text-sm font-bold text-amber-300">
             특성 통일 & 대군기 시너지
@@ -296,7 +343,6 @@ export default function DeckSimulator({ units, banners }: Props) {
             </div>
           )}
 
-          {/* 역할/밸런스 체크 */}
           <div className="flex flex-wrap gap-2 border-t border-slate-800/80 pt-3 text-xs">
             <span className="rounded-md bg-slate-800/80 px-2.5 py-1 text-slate-300">
               공격 {analysis.roleCounts.Attack} · 방어 {analysis.roleCounts.Defense} · 지원 {analysis.roleCounts.Support}
@@ -330,7 +376,6 @@ export default function DeckSimulator({ units, banners }: Props) {
             </span>
           </div>
 
-          {/* 조건 충족된 특수 대군기 */}
           {analysis.activeBanners.filter((b) => b.partyCountMin > 0).length > 0 && (
             <div className="space-y-1.5 border-t border-slate-800/80 pt-3">
               <div className="text-xs font-semibold text-slate-300">
@@ -354,7 +399,6 @@ export default function DeckSimulator({ units, banners }: Props) {
           )}
         </div>
 
-        {/* 우측: 4대 상태이상 & 유틸 매트릭스 */}
         <div className="space-y-3 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4">
           <h2 className="text-sm font-bold text-amber-300">
             상태이상 & 유틸 연계 매트릭스
@@ -425,6 +469,12 @@ export default function DeckSimulator({ units, banners }: Props) {
           {pool.map((unit) => {
             const picked = selectedIds.has(unit.id);
             const gm = getGradeMeta(unit.grade);
+            const baseCost = getBaseCost(unit);
+            const displayCost =
+              unit.grade === "Legendary" && defaultFiveStar
+                ? Math.max(1, baseCost - 1)
+                : baseCost;
+
             return (
               <button
                 key={unit.id}
@@ -446,7 +496,8 @@ export default function DeckSimulator({ units, banners }: Props) {
                     </span>
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
-                    {tCamp(unit.camp)} · 기 {unit.cost}
+                    {tCamp(unit.camp)} ·{" "}
+                    <span className="text-amber-300">기 {displayCost}</span>
                   </div>
                   <div className="mt-0.5 truncate text-[10px] text-slate-500">
                     {unit.tendency.map((t) => `#${tTendency(t)}`).join(" ")}

@@ -1,9 +1,14 @@
 import { SiteDB, Unit, tCamp, tTendency } from "@/types/db";
 
+export interface DeckSlot {
+  unit: Unit;
+  isFiveStar: boolean;
+}
+
 export interface StatusSynergyItem {
   key: string;
   label: string;
-  providers: string[]; // 부여/보유 장수
+  providers: string[];
   color: string;
 }
 
@@ -18,6 +23,20 @@ export interface DeckAnalysis {
   hasHealer: boolean;
   hasTank: boolean;
   hasKnockback: boolean;
+}
+
+/** 관우는 기본 기 6, 전설 장수는 5성 달성 시 요구 기 -1 */
+export function getBaseCost(unit: Unit): number {
+  if (unit.name.trim() === "관우") return 6;
+  return unit.cost || 0;
+}
+
+export function getEffectiveCost(unit: Unit, isFiveStar: boolean): number {
+  const base = getBaseCost(unit);
+  if (unit.grade === "Legendary" && isFiveStar) {
+    return Math.max(1, base - 1);
+  }
+  return base;
 }
 
 const STATUS_RULES: Array<{
@@ -89,16 +108,18 @@ function getUnitSearchBlob(unit: Unit): string {
 }
 
 export function analyzeDeck(
-  deck: (Unit | null)[],
+  deck: (DeckSlot | null)[],
   maxCost: number,
   allBanners: SiteDB["banners"]
 ): DeckAnalysis {
-  const units = deck.filter((u): u is Unit => u !== null);
+  const filled = deck.filter((s): s is DeckSlot => s !== null);
+  const units = filled.map((s) => s.unit);
 
-  // 1. 기(Cost) 합계
-  const totalCost = units.reduce((sum, u) => sum + (u.cost || 0), 0);
+  const totalCost = filled.reduce(
+    (sum, s) => sum + getEffectiveCost(s.unit, s.isFiveStar),
+    0
+  );
 
-  // 2. 특성 / 진영 / 역할 집계
   const tMap = new Map<string, number>();
   const cMap = new Map<string, number>();
   const roleCounts = { Attack: 0, Defense: 0, Support: 0 };
@@ -123,10 +144,9 @@ export function analyzeDeck(
     .map(([key, count]) => ({ key, label: tCamp(key), count }))
     .sort((a, b) => b.count - a.count);
 
-  // 3. 발동 가능한 대군기 자동 필터링
   const activeBanners = allBanners.filter((b) => {
     if (units.length === 0) return false;
-    if (!b.tagAxis || b.partyCountMin <= 0) return true; // 조건 없는 공용 군기
+    if (!b.tagAxis || b.partyCountMin <= 0) return true;
     if (b.tagAxis === "Tendency") {
       return (tMap.get(b.tagValue) ?? 0) >= b.partyCountMin;
     }
@@ -140,7 +160,6 @@ export function analyzeDeck(
     return false;
   });
 
-  // 4. 상태이상 및 유틸 매트릭스
   const blobs = units.map((u) => ({ name: u.name, blob: getUnitSearchBlob(u) }));
   const statusMatrix: StatusSynergyItem[] = STATUS_RULES.map((rule) => {
     const providers = blobs
