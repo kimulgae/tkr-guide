@@ -600,7 +600,8 @@ export default function DeckSimulator({
   const dpsMetrics = useMemo(() => {
     const critRate = Math.min(1, Math.max(0, profile.critRatePct / 100));
     const critMult = 1 + critRate * Math.max(0, profile.critDmgPct / 100);
-    const normalMult = (1 + profile.aspdPct / 100) * (1 + profile.normalDmgPct / 100);
+    // 기본 평타 주기 1.8초 (초당 약 0.556타) × 공속 증가 × 일반 공격 피증
+    const normalMult = (1 / 1.8) * (1 + profile.aspdPct / 100) * (1 + profile.normalDmgPct / 100);
     const skillMult = (1 + profile.skDmgPct / 100) * (1 + profile.skFinalPct / 100);
     const ultMult = 1 + profile.ultDmgPct / 100;
     const bossMult = 1 + profile.bossDmgPct / 100;
@@ -617,12 +618,13 @@ export default function DeckSimulator({
     }
     const bannerMul = 1 + bannerAtkPct / 100;
 
-    // 계정 프로필 공격력 배율 (증가 × 증폭 × 최종 × 지원) × 실전 딜타임 보정(0.70: 이동/선후딜)
-    const profileAtkMult =
+    // 계정 프로필 공격력 배율 (증가 × 증폭 × 최종) × 실전 딜타임 보정(0.70: 이동/피격 경직)
+    // 공격력 지원(atkSupPct)은 지원형 장수에만 적용
+    const baseProfileAtkMult =
       (1 + Math.max(0, profile.atkIncPct) / 100) *
       (1 + Math.max(0, profile.atkAmpPct) / 100) *
-      (1 + Math.max(0, profile.atkFinalPct) / 100) *
-      (1 + Math.max(0, profile.atkSupPct) / 100);
+      (1 + Math.max(0, profile.atkFinalPct) / 100);
+    const supportMul = 1 + Math.max(0, profile.atkSupPct) / 100;
     const combatUptime = 0.7;
 
     let normalDpsSum = 0;
@@ -637,13 +639,18 @@ export default function DeckSimulator({
       if (unitAtk > maxUnitAtk) maxUnitAtk = unitAtk;
 
       const aptBonusMul = 1 + getUnitAptAtkPct(s.unit.id) / 100;
-      const effUnitAtk = unitAtk * profileAtkMult * aptBonusMul * bannerMul * combatUptime;
+      const roleAtkMul = s.unit.role === "Support" ? supportMul : 1;
+      const effUnitAtk = unitAtk * baseProfileAtkMult * roleAtkMul * aptBonusMul * bannerMul * combatUptime;
 
       const uNormalDps = effUnitAtk * normalMult * critMult * bossMult;
       const coefPct = extractSkillCoefPct(s.unit, s.star);
       const baseCd = Math.max(2, s.unit.cooltime || 7);
-      const effCd = Math.max(0.5, baseCd * (1 - cdRed / 100));
-      const uSkillDps = ((effUnitAtk * (coefPct / 100) * skillMult * ultMult) / effCd) * critMult * bossMult;
+      // 실제 쿨타임 + 시전 선후딜 1.5초, 일반 스킬에는 오의 피증 미적용
+      const effCd = Math.max(1.5, baseCd * (1 - cdRed / 100) + 1.5);
+      const uActiveSkillDps = ((effUnitAtk * (coefPct / 100) * skillMult) / effCd) * critMult * bossMult;
+      // 오의는 별도 게이지 발동(약 30초당 1회, 계수 150% 기준 소량 반영)
+      const uUltDps = ((effUnitAtk * 1.5 * ultMult) / 30) * critMult * bossMult;
+      const uSkillDps = uActiveSkillDps + uUltDps;
 
       normalDpsSum += uNormalDps;
       skillDpsSum += uSkillDps;
