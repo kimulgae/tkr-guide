@@ -617,17 +617,27 @@ export default function DeckSimulator({
     }
     const bannerMul = 1 + bannerAtkPct / 100;
 
+    // 계정 프로필 공격력 배율 (증가 × 증폭 × 최종 × 지원) × 실전 딜타임 보정(0.70: 이동/선후딜)
+    const profileAtkMult =
+      (1 + Math.max(0, profile.atkIncPct) / 100) *
+      (1 + Math.max(0, profile.atkAmpPct) / 100) *
+      (1 + Math.max(0, profile.atkFinalPct) / 100) *
+      (1 + Math.max(0, profile.atkSupPct) / 100);
+    const combatUptime = 0.7;
+
     let normalDpsSum = 0;
     let skillDpsSum = 0;
     let totalDps = 0;
+    let maxUnitAtk = 0;
 
     slots.forEach((s) => {
       if (!s) return;
       const unitAtk = parseAlphaNumber(s.dpsStr, UNIT_BASE);
       if (unitAtk <= 0) return;
+      if (unitAtk > maxUnitAtk) maxUnitAtk = unitAtk;
 
       const aptBonusMul = 1 + getUnitAptAtkPct(s.unit.id) / 100;
-      const effUnitAtk = unitAtk * aptBonusMul * bannerMul;
+      const effUnitAtk = unitAtk * profileAtkMult * aptBonusMul * bannerMul * combatUptime;
 
       const uNormalDps = effUnitAtk * normalMult * critMult * bossMult;
       const coefPct = extractSkillCoefPct(s.unit, s.star);
@@ -640,7 +650,7 @@ export default function DeckSimulator({
       totalDps += uNormalDps + uSkillDps;
     });
 
-    return { normalDpsSum, skillDpsSum, totalDps, bannerAtkPct };
+    return { normalDpsSum, skillDpsSum, totalDps, bannerAtkPct, maxUnitAtk };
   }, [slots, profile, unitAptitudes, aptitudeSets, currentGg, banners, selectedBannerIds]);
 
   const clearSim = useMemo(() => {
@@ -713,7 +723,8 @@ export default function DeckSimulator({
     const allyDefRed = Math.min(0.7, allySurvival.totalDef / (allySurvival.totalDef + Math.max(1, sc.allyKa || 100)));
     const takenPerHit = bossAtk * (1 - allyDefRed);
     const healProviderCount = analysis.statusMatrix.find((x) => x.key === "heal")?.providers.length ?? 0;
-    const partyEffectiveHp = allySurvival.totalHp * 15 * (1 + healProviderCount * 0.3);
+    const unitGrowthRatio = Math.max(15, dpsMetrics.maxUnitAtk / Math.max(1, profile.baseAtk));
+    const partyEffectiveHp = allySurvival.totalHp * unitGrowthRatio * (1 + healProviderCount * 0.3);
     const surviveHits = takenPerHit > 0 ? partyEffectiveHp / takenPerHit : 999;
     const canSurvive = surviveHits >= 6;
 
@@ -737,7 +748,7 @@ export default function DeckSimulator({
   }, [
     mode, scales, stageNum, clashTier, clashWave, trialFloor, overlordTier,
     timeLimitSec, profile.arpenPct, recvRedPct, activeStageData, activeClashWaves,
-    activeHegemonPhases, stageLogCurves, dpsMetrics.totalDps, allySurvival, analysis.statusMatrix,
+    activeHegemonPhases, stageLogCurves, dpsMetrics.totalDps, dpsMetrics.maxUnitAtk, profile.baseAtk, allySurvival, analysis.statusMatrix,
   ]);
 
   const filterOptions = useMemo(() => {
@@ -1088,6 +1099,10 @@ export default function DeckSimulator({
           {profileOpen && (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
               {[
+                { k: "atkIncPct", label: "공격력 증가 (%)" },
+                { k: "atkAmpPct", label: "공격력 증폭 (%)" },
+                { k: "atkFinalPct", label: "공격력 최종 증가 (%)" },
+                { k: "atkSupPct", label: "공격력 지원 (%)" },
                 { k: "critRatePct", label: "치명타 확률 (%)" },
                 { k: "critDmgPct", label: "치명타 피해 (%)" },
                 { k: "aspdPct", label: "공격속도 증가 (%)" },
