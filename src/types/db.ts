@@ -96,6 +96,7 @@ export interface GateBoss {
 
 export interface StageData {
   maxStage: number;
+  enemyGrowth?: Array<{ stageFrom: number; c: number; defC: number }>;
   bossGrowth: Array<{ stageFrom: number; hpC: number }>;
   overrides: Record<string, StageOverride>;
   gateBosses: GateBoss[];

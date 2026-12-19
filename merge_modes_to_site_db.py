@@ -125,7 +125,18 @@ def main():
     if star_stats:
         site_db["unitStarStats"] = star_stats
 
-    # 4. 메인 스테이지 성장 곡선 + 톱니형 벽 보스
+    # 4. 메인 스테이지 성장 곡선 (일반 적 성장 + 보스 성장 + 톱니형 벽 보스)
+    enemy_growth = sorted(
+        [
+            {
+                "stageFrom": to_int(r.get("stage_from"), 1),
+                "c": to_float(r.get("c"), 1.0088),
+                "defC": to_float(r.get("def_c"), 1.002059),
+            }
+            for r in load_table("main_stage_enemy_growthTable.json")
+        ],
+        key=lambda x: x["stageFrom"],
+    )
     boss_growth = sorted(
         [
             {
@@ -171,9 +182,10 @@ def main():
                 }
             )
     gate_bosses.sort(key=lambda x: x["stage"])
-    if boss_growth or gate_bosses:
+    if enemy_growth or boss_growth or gate_bosses:
         site_db["stageData"] = {
             "maxStage": max_stage,
+            "enemyGrowth": enemy_growth,
             "bossGrowth": boss_growth,
             "overrides": overrides,
             "gateBosses": gate_bosses,

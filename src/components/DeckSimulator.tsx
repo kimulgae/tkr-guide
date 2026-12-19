@@ -160,15 +160,14 @@ const FALLBACK_GG_LEVELS: GrandGeneralLevel[] = [
 
 const FALLBACK_STAGE_DATA: StageData = {
   maxStage: 5000,
+  enemyGrowth: [
+    { stageFrom: 1, c: 1.0088, defC: 1.002059 },
+    { stageFrom: 1001, c: 1.0076, defC: 1.002059 },
+    { stageFrom: 2001, c: 1.0088, defC: 1.002059 },
+    { stageFrom: 3056, c: 1.0088, defC: 1.002018 },
+  ],
   bossGrowth: [
-    { stageFrom: 1, hpC: 1.082505 },
-    { stageFrom: 43, hpC: 1.037095 },
-    { stageFrom: 45, hpC: 0.995704 },
-    { stageFrom: 64, hpC: 0.999434 },
-    { stageFrom: 87, hpC: 1.001189 },
-    { stageFrom: 92, hpC: 1.029116 },
-    { stageFrom: 94, hpC: 1.056375 },
-    { stageFrom: 100, hpC: 1.028486 },
+    { stageFrom: 1, hpC: 1.0088 },
   ],
   overrides: {
     "43": { hpMul: 2.6389, atkMul: 0.4262, defMul: 1, isGate: true, memo: "턱-살짝" },
@@ -176,6 +175,8 @@ const FALLBACK_STAGE_DATA: StageData = {
     "100": { hpMul: 3.0855, atkMul: 1.1245, defMul: 1, isGate: true, memo: "챕터 보스 - 강 벽 (전설 1개)" },
     "128": { hpMul: 3.6589, atkMul: 1.3075, defMul: 1, isGate: true, memo: "강 벽" },
     "150": { hpMul: 3.1193, atkMul: 0.7582, defMul: 1, isGate: true, memo: "챕터 보스 - 턱-강화" },
+    "1074": { hpMul: 1, atkMul: 0.2917, defMul: 1, isGate: false, memo: "" },
+    "1075": { hpMul: 2.7313, atkMul: 0.6642, defMul: 1, isGate: true, memo: "강 벽 (2026-11-18 체력 x1.07)" },
   },
   gateBosses: [
     { stage: 43, hpMul: 2.6389, atkMul: 0.4262, memo: "턱-살짝" },
@@ -183,6 +184,7 @@ const FALLBACK_STAGE_DATA: StageData = {
     { stage: 100, hpMul: 3.0855, atkMul: 1.1245, memo: "챕터 보스 - 강 벽 (전설 1개)" },
     { stage: 128, hpMul: 3.6589, atkMul: 1.3075, memo: "강 벽" },
     { stage: 150, hpMul: 3.1193, atkMul: 0.7582, memo: "챕터 보스 - 턱-강화" },
+    { stage: 1075, hpMul: 2.7313, atkMul: 0.6642, memo: "강 벽 (2026-11-18 체력 x1.07)" },
   ],
 };
 
@@ -197,11 +199,57 @@ function evalDefenseK(scale: BattleScaleEntry, tier: number): number {
   return Math.max(1, (scale.enemyKa + scale.kb * (n - 1)) * Math.pow(scale.kc, n - 1));
 }
 
-function extractSkillCoefPct(unit: Unit): number {
+function extractSkillCoefPct(unit: Unit, star: number = 1): number {
+  const lv = Math.max(0, star * 10);
+  let totalPct = 0;
+
   for (const s of unit.activeSkills ?? []) {
-    const v = parseFloat(String(s.statValue ?? "").replace(/[^0-9.]/g, ""));
-    if (Number.isFinite(v) && v >= 50) return v;
+    if (s.type !== "Attack") continue;
+    if (s.trigger && s.trigger !== "SkillAnimation" && s.trigger !== "BasicAttack") continue;
+
+    const statTypes = String(s.statType ?? "").split(",").map((x) => x.trim());
+    const statVals = String(s.statValue ?? "").split(",").map((x) => x.trim());
+    const lvlStats = String(s.levelStat ?? "").split(",").map((x) => x.trim());
+    const lvlPts = (s.levelPoints ?? [])
+      .map((x) => parseFloat(String(x)))
+      .filter((x) => Number.isFinite(x));
+    const lvlVals = s.levelValues ?? [];
+
+    const vals: Record<string, number> = {};
+    statTypes.forEach((st, i) => {
+      if (i < statVals.length) {
+        const num = parseFloat(statVals[i]);
+        if (Number.isFinite(num)) vals[st] = num;
+      }
+    });
+
+    let unlockedIdx = -1;
+    lvlPts.forEach((pt, i) => {
+      if (lv >= pt) unlockedIdx = i;
+    });
+    if (lvlPts.length > 0 && unlockedIdx === -1) continue;
+
+    if (unlockedIdx >= 0 && unlockedIdx < lvlVals.length) {
+      const parts = String(lvlVals[unlockedIdx]).split("|");
+      lvlStats.forEach((lst, i) => {
+        if (i < parts.length) {
+          const num = parseFloat(parts[i]);
+          if (Number.isFinite(num)) vals[lst] = num;
+        }
+      });
+    }
+
+    const dmgAtk = vals["DmgAtk"] ?? 0;
+    if (dmgAtk <= 0) continue;
+
+    let mult = 1;
+    if ((vals["TickN"] ?? 0) > 1) mult *= vals["TickN"];
+    if ((vals["VolCnt"] ?? 0) > 1) mult *= vals["VolCnt"];
+    totalPct += dmgAtk * mult;
   }
+
+  if (totalPct > 0) return Math.min(5000, totalPct);
+
   for (const d of unit.skillDescs ?? []) {
     const m = d.match(/(\d+(?:\.\d+)?)\s*%/);
     if (m) {
@@ -492,21 +540,30 @@ export default function DeckSimulator({
     [ggLevels, ggLevel]
   );
 
-  const stageLogHp = useMemo(() => {
+  const stageLogCurves = useMemo(() => {
     const maxSt = activeStageData.maxStage || 5000;
-    const bg = [...activeStageData.bossGrowth].sort((a, b) => a.stageFrom - b.stageFrom);
-    const arr = new Float64Array(maxSt + 1);
+    const rawEg =
+      activeStageData.enemyGrowth && activeStageData.enemyGrowth.length > 0
+        ? activeStageData.enemyGrowth
+        : FALLBACK_STAGE_DATA.enemyGrowth!;
+    const eg = [...rawEg].sort((a, b) => a.stageFrom - b.stageFrom);
+    const hpArr = new Float64Array(maxSt + 1);
+    const defArr = new Float64Array(maxSt + 1);
     let idx = 0;
-    let curC = bg.length ? bg[0].hpC : 1.05;
-    arr[1] = 0;
+    let curC = eg.length ? eg[0].c : 1.0088;
+    let curDefC = eg.length ? eg[0].defC : 1.002059;
+    hpArr[1] = 0;
+    defArr[1] = 0;
     for (let s = 2; s <= maxSt; s++) {
-      while (idx + 1 < bg.length && bg[idx + 1].stageFrom <= s) {
+      while (idx + 1 < eg.length && eg[idx + 1].stageFrom <= s) {
         idx++;
-        curC = bg[idx].hpC;
+        curC = eg[idx].c;
+        curDefC = eg[idx].defC;
       }
-      arr[s] = arr[s - 1] + Math.log(Math.max(0.01, curC));
+      hpArr[s] = hpArr[s - 1] + Math.log(Math.max(0.01, curC));
+      defArr[s] = defArr[s - 1] + Math.log(Math.max(0.01, curDefC));
     }
-    return arr;
+    return { hpArr, defArr };
   }, [activeStageData]);
 
   const allySurvival = useMemo(() => {
@@ -573,7 +630,7 @@ export default function DeckSimulator({
       const effUnitAtk = unitAtk * aptBonusMul * bannerMul;
 
       const uNormalDps = effUnitAtk * normalMult * critMult * bossMult;
-      const coefPct = extractSkillCoefPct(s.unit);
+      const coefPct = extractSkillCoefPct(s.unit, s.star);
       const baseCd = Math.max(2, s.unit.cooltime || 7);
       const effCd = Math.max(0.5, baseCd * (1 - cdRed / 100));
       const uSkillDps = ((effUnitAtk * (coefPct / 100) * skillMult * ultMult) / effCd) * critMult * bossMult;
@@ -608,10 +665,11 @@ export default function DeckSimulator({
       const atkMul = ov?.atkMul || 1;
       const defMul = ov?.defMul || 1;
 
-      const baseLinearHp = sc.hp.a + sc.hp.b * (st - 1);
-      hp = baseLinearHp * Math.exp(Math.min(300, stageLogHp[st])) * hpMul;
-      bossAtk = evalScaleCurve(sc.atk, st) * atkMul;
-      enemyDef = evalScaleCurve(sc.def, st) * defMul;
+      const expHp = Math.exp(Math.min(300, stageLogCurves.hpArr[st]));
+      const expDef = Math.exp(Math.min(300, stageLogCurves.defArr[st]));
+      hp = (sc.hp.a + sc.hp.b * (st - 1)) * expHp * hpMul;
+      bossAtk = (sc.atk.a + sc.atk.b * (st - 1)) * expHp * atkMul;
+      enemyDef = (sc.def.a + sc.def.b * (st - 1)) * expDef * defMul * 8;
       defK = evalDefenseK(sc, st);
       isGateBoss = !!ov?.isGate;
       memo = ov?.memo ? `${ov.memo} (HP ×${hpMul} / ATK ×${atkMul})` : (isGateBoss ? `벽 보스 (HP ×${hpMul})` : "");
@@ -654,8 +712,9 @@ export default function DeckSimulator({
 
     const allyDefRed = Math.min(0.7, allySurvival.totalDef / (allySurvival.totalDef + Math.max(1, sc.allyKa || 100)));
     const takenPerHit = bossAtk * (1 - allyDefRed);
-    const surviveHits = takenPerHit > 0 ? allySurvival.totalHp / takenPerHit : 999;
-    const canSurvive = surviveHits >= 8;
+    const partyEffectiveHp = allySurvival.totalHp * 15 * (1 + analysis.healUnits.length * 0.3);
+    const surviveHits = takenPerHit > 0 ? partyEffectiveHp / takenPerHit : 999;
+    const canSurvive = surviveHits >= 6;
 
     const res = simulateClear(
       { mode, id: label, label, hp, def: enemyDef, recvRedPct, timeLimitSec, isGateBoss },
@@ -677,7 +736,7 @@ export default function DeckSimulator({
   }, [
     mode, scales, stageNum, clashTier, clashWave, trialFloor, overlordTier,
     timeLimitSec, profile.arpenPct, recvRedPct, activeStageData, activeClashWaves,
-    activeHegemonPhases, stageLogHp, dpsMetrics.totalDps, allySurvival,
+    activeHegemonPhases, stageLogCurves, dpsMetrics.totalDps, allySurvival, analysis.healUnits.length,
   ]);
 
   const filterOptions = useMemo(() => {
