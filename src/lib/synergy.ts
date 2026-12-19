@@ -3,6 +3,8 @@ import { SiteDB, Unit, tCamp, tTendency } from "@/types/db";
 export interface DeckSlot {
   unit: Unit;
   isFiveStar: boolean;
+  star: number;     // 0 ~ 20성 (200레벨)
+  dpsStr: string;   // 알파벳 단위 DPS 입력 (예: "12.5B")
 }
 
 export interface StatusSynergyItem {
@@ -25,7 +27,7 @@ export interface DeckAnalysis {
   hasKnockback: boolean;
 }
 
-/** 관우는 기본 기 6, 전설 장수는 5성 달성 시 요구 기 -1 */
+/** 관우는 기본 기 6, 전설 장수는 5성 이상 달성 시 요구 기 -1 */
 export function getBaseCost(unit: Unit): number {
   if (unit.name.trim() === "관우") return 6;
   return unit.cost || 0;
@@ -45,54 +47,14 @@ const STATUS_RULES: Array<{
   keywords: string[];
   color: string;
 }> = [
-  {
-    key: "opening",
-    label: "출조",
-    keywords: ["출조", "opening"],
-    color: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  },
-  {
-    key: "weaken",
-    label: "허약",
-    keywords: ["허약", "weaken"],
-    color: "bg-violet-500/15 text-violet-300 border-violet-500/30",
-  },
-  {
-    key: "ignite",
-    label: "인화",
-    keywords: ["인화", "화상", "ignite", "burn"],
-    color: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-  },
-  {
-    key: "fear",
-    label: "공포",
-    keywords: ["공포", "fear"],
-    color: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30",
-  },
-  {
-    key: "vuln",
-    label: "취약",
-    keywords: ["취약", "받는 피해 증가", "damagetakenup"],
-    color: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  },
-  {
-    key: "knockback",
-    label: "넉백 (그로기)",
-    keywords: ["넉백", "밀쳐", "knockback"],
-    color: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  },
-  {
-    key: "cc",
-    label: "기절/도발",
-    keywords: ["기절", "도발", "속박", "stun", "taunt", "snare"],
-    color: "bg-yellow-500/15 text-yellow-300 border-yellow-500/30",
-  },
-  {
-    key: "heal",
-    label: "치유/보호막",
-    keywords: ["치유", "회복", "보호막", "heal", "shield"],
-    color: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  },
+  { key: "opening", label: "출조", keywords: ["출조", "opening"], color: "bg-sky-500/15 text-sky-300 border-sky-500/30" },
+  { key: "weaken", label: "허약", keywords: ["허약", "weaken"], color: "bg-violet-500/15 text-violet-300 border-violet-500/30" },
+  { key: "ignite", label: "인화", keywords: ["인화", "화상", "ignite", "burn"], color: "bg-orange-500/15 text-orange-300 border-orange-500/30" },
+  { key: "fear", label: "공포", keywords: ["공포", "fear"], color: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30" },
+  { key: "vuln", label: "취약", keywords: ["취약", "받는 피해 증가", "damagetakenup"], color: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
+  { key: "knockback", label: "넉백 (그로기)", keywords: ["넉백", "밀쳐", "knockback"], color: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
+  { key: "cc", label: "기절/도발", keywords: ["기절", "도발", "속박", "stun", "taunt", "snare"], color: "bg-yellow-500/15 text-yellow-300 border-yellow-500/30" },
+  { key: "heal", label: "치유/보호막", keywords: ["치유", "회복", "보호막", "heal", "shield"], color: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
 ];
 
 function getUnitSearchBlob(unit: Unit): string {
@@ -116,7 +78,7 @@ export function analyzeDeck(
   const units = filled.map((s) => s.unit);
 
   const totalCost = filled.reduce(
-    (sum, s) => sum + getEffectiveCost(s.unit, s.isFiveStar),
+    (sum, s) => sum + getEffectiveCost(s.unit, s.isFiveStar || s.star >= 5),
     0
   );
 
@@ -125,12 +87,8 @@ export function analyzeDeck(
   const roleCounts = { Attack: 0, Defense: 0, Support: 0 };
 
   for (const u of units) {
-    for (const t of u.tendency) {
-      tMap.set(t, (tMap.get(t) ?? 0) + 1);
-    }
-    if (u.camp) {
-      cMap.set(u.camp, (cMap.get(u.camp) ?? 0) + 1);
-    }
+    for (const t of u.tendency) tMap.set(t, (tMap.get(t) ?? 0) + 1);
+    if (u.camp) cMap.set(u.camp, (cMap.get(u.camp) ?? 0) + 1);
     if (u.role === "Attack") roleCounts.Attack++;
     else if (u.role === "Defense") roleCounts.Defense++;
     else if (u.role === "Support") roleCounts.Support++;
@@ -147,37 +105,19 @@ export function analyzeDeck(
   const activeBanners = allBanners.filter((b) => {
     if (units.length === 0) return false;
     if (!b.tagAxis || b.partyCountMin <= 0) return true;
-    if (b.tagAxis === "Tendency") {
-      return (tMap.get(b.tagValue) ?? 0) >= b.partyCountMin;
-    }
-    if (b.tagAxis === "Camp") {
-      return (cMap.get(b.tagValue) ?? 0) >= b.partyCountMin;
-    }
-    if (b.tagAxis === "UnitType") {
-      const cnt = units.filter((u) => u.role === b.tagValue).length;
-      return cnt >= b.partyCountMin;
-    }
+    if (b.tagAxis === "Tendency") return (tMap.get(b.tagValue) ?? 0) >= b.partyCountMin;
+    if (b.tagAxis === "Camp") return (cMap.get(b.tagValue) ?? 0) >= b.partyCountMin;
+    if (b.tagAxis === "UnitType") return units.filter((u) => u.role === b.tagValue).length >= b.partyCountMin;
     return false;
   });
 
   const blobs = units.map((u) => ({ name: u.name, blob: getUnitSearchBlob(u) }));
-  const statusMatrix: StatusSynergyItem[] = STATUS_RULES.map((rule) => {
-    const providers = blobs
-      .filter(({ blob }) => rule.keywords.some((kw) => blob.includes(kw)))
-      .map(({ name }) => name);
-    return {
-      key: rule.key,
-      label: rule.label,
-      providers,
-      color: rule.color,
-    };
-  });
-
-  const hasHealer =
-    (statusMatrix.find((s) => s.key === "heal")?.providers.length ?? 0) > 0;
-  const hasKnockback =
-    (statusMatrix.find((s) => s.key === "knockback")?.providers.length ?? 0) > 0;
-  const hasTank = roleCounts.Defense > 0;
+  const statusMatrix: StatusSynergyItem[] = STATUS_RULES.map((rule) => ({
+    key: rule.key,
+    label: rule.label,
+    providers: blobs.filter(({ blob }) => rule.keywords.some((kw) => blob.includes(kw))).map(({ name }) => name),
+    color: rule.color,
+  }));
 
   return {
     totalCost,
@@ -187,8 +127,8 @@ export function analyzeDeck(
     roleCounts,
     activeBanners,
     statusMatrix,
-    hasHealer,
-    hasTank,
-    hasKnockback,
+    hasHealer: (statusMatrix.find((s) => s.key === "heal")?.providers.length ?? 0) > 0,
+    hasTank: roleCounts.Defense > 0,
+    hasKnockback: (statusMatrix.find((s) => s.key === "knockback")?.providers.length ?? 0) > 0,
   };
 }

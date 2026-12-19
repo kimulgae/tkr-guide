@@ -1,34 +1,27 @@
 export interface CalcInput {
-  // 1. 공격력 곱연산 체인 (A × B × C × D × AD)
-  baseAtkA: number;         // 기본 공격력 (A)
-  atkB: number;             // 자질/대장군 등 B구간 합 (%)
-  atkC: number;             // 화염 5세트(+20%) 등 C구간 합 (%)
-  atkD: number;             // 대군기/스킨/전무(+50%) 등 D구간 합 (%)
-  atkAD: number;            // 추가 곱연산 AD구간 (%)
-  hasUniqueEquip: boolean;  // 전용장비 장착 시 최종 공/체/방 +50%
+  // 1. 인게임 능력치 칸 표기 스탯 (그대로 입력)
+  displayedAtk: number;      // 표기 공격력
+  critRatePct: number;       // 치명타 확률 (%)
+  critDmgPct: number;        // 치명타 피해 (%)
+  skDmgPct: number;          // 스킬 피해 증가 (%)
+  dmgIncTargetPct: number;   // 적장/적병 피해 증가 (%)
+  defArpenPct: number;       // 방어력 관통 (%)
+  cdRedPct: number;          // 쿨타임 감소 (%)
 
-  // 2. 스킬 & 피해 배율
-  skillCoefPct: number;     // 스킬 계수 (예: 450%)
-  skDmgPct: number;         // 스킬 피해 증가 (%)
-  dmgIncTargetPct: number;  // 적장(보스) 또는 적병 피해 증가 (%)
-  dmgFinalIncPct: number;   // 최종 피해 증가 / 출조·허약 조건부 증뎀 (%)
+  // 2. 장수 스킬 기본 정보 (장수 선택 시 자동 입력)
+  skillCoefPct: number;      // 스킬 계수 (%)
+  baseCooltimeSec: number;   // 기본 쿨타임 (초)
 
-  // 3. 치명타 & 쿨타임
-  critRatePct: number;      // 치명타 확률 (%)
-  critDmgPct: number;       // 치명타 피해 (%, 기본 150)
-  isMarked: boolean;        // 표식(Marked) 디버프 여부
-  markedCritBonusPct: number;
-  baseCooltimeSec: number;  // 기본 스킬 쿨타임 (초)
-  cdRedPct: number;         // 쿨타임 감소 (%)
+  // 3. 전투 버프 / 세팅 변경 시뮬레이션 (비교용)
+  extraAtkPct: number;       // 추가 공격력 버프/문양/대군기 (%)
+  extraFinalDmgPct: number;  // 추가 최종 피해/상태이상 증뎀 (%)
+  vulnPct: number;           // 적 취약 / 받는 피해 증가 (%)
+  isGroggy: boolean;         // 보스 그로기 (×1.5)
+  isMarked: boolean;         // 표식 (치명타 피해 +30%)
 
-  // 4. 타겟(적) 방어 & 디버프
-  enemyDef: number;         // 적 방어력
-  defArpenPct: number;      // 방어력 관통 (%)
-  defenseK: number;         // 스테이지 방어 상수 K (기본 1000)
-  vulnPct: number;          // 받는 피해 증가 / 취약 (예: 초선 전무 30%)
-  enemyRecvRedPct: number;  // 적 받는 피해 감소 (%)
-  isGroggy: boolean;        // 보스 그로기 상태 여부
-  groggyMult: number;       // 그로기 받피증 배율 (기본 1.5)
+  // 4. 타겟(적) 설정
+  enemyDef: number;          // 적 방어력
+  enemyRecvRedPct: number;   // 적 받는 피해 감소 (%)
 }
 
 export interface CalcResult {
@@ -42,16 +35,11 @@ export interface CalcResult {
   skillDps: number;
 }
 
+const DEFENSE_K = 1000;
+
 export function calculateDamage(input: CalcInput): CalcResult {
-  // 1. 공격력 체인: A × (1 + B) × (1 + C) × (1 + D) × (1 + AD) × (전무 1.5)
-  const uniqueMult = input.hasUniqueEquip ? 1.5 : 1.0;
-  const effectiveAtk =
-    input.baseAtkA *
-    (1 + input.atkB / 100) *
-    (1 + input.atkC / 100) *
-    (1 + input.atkD / 100) *
-    (1 + input.atkAD / 100) *
-    uniqueMult;
+  // 1. 표기 공격력 × 전투/세팅 추가 공격력 버프
+  const effectiveAtk = input.displayedAtk * (1 + input.extraAtkPct / 100);
 
   // 2. 스킬 계수 & 피해 증가 배율
   const rawSkillDmg =
@@ -59,32 +47,30 @@ export function calculateDamage(input: CalcInput): CalcResult {
     (input.skillCoefPct / 100) *
     (1 + input.skDmgPct / 100) *
     (1 + input.dmgIncTargetPct / 100) *
-    (1 + input.dmgFinalIncPct / 100);
+    (1 + input.extraFinalDmgPct / 100);
 
-  // 3. 방어력 감쇄: 유효방어 = enemyDef × (1 - DefArpen), 배율 = K / (K + 유효방어)
+  // 3. 방어력 감쇄: 유효방어 = enemyDef × (1 - DefArpen)
   const clampedArpen = Math.min(100, Math.max(0, input.defArpenPct));
   const effDef = Math.max(0, input.enemyDef * (1 - clampedArpen / 100));
-  const k = Math.max(1, input.defenseK);
-  const defMitigationMult = k / (k + effDef);
+  const defMitigationMult = DEFENSE_K / (DEFENSE_K + effDef);
   const defReductionPct = (1 - defMitigationMult) * 100;
 
-  // 4. 받피증(취약) · 받피감 · 그로기
+  // 4. 적 취약(받피증) · 받피감 · 그로기
   const recvMult =
     (1 + input.vulnPct / 100) *
     Math.max(0.05, 1 - Math.min(95, input.enemyRecvRedPct) / 100) *
-    (input.isGroggy ? input.groggyMult : 1.0);
+    (input.isGroggy ? 1.5 : 1.0);
 
   const normalHit = rawSkillDmg * defMitigationMult * recvMult;
 
-  // 5. 치명타 & 기대 딜량
+  // 5. 치명타 & 기대 피해
   const critRate = Math.min(1, Math.max(0, input.critRatePct / 100));
-  const critMult =
-    (input.critDmgPct + (input.isMarked ? input.markedCritBonusPct : 0)) / 100;
+  const critMult = (input.critDmgPct + (input.isMarked ? 30 : 0)) / 100;
   const critHit = normalHit * Math.max(1, critMult);
   const expectedHit = normalHit * (1 - critRate) + critHit * critRate;
 
-  // 6. 쿨타임 & 스킬 DPS
-  const cdRed = Math.min(70, Math.max(0, input.cdRedPct)); // 과도한 쿨감 방지 상한
+  // 6. 쿨타임 & 기대 DPS
+  const cdRed = Math.min(70, Math.max(0, input.cdRedPct));
   const effectiveCooltime = Math.max(
     0.5,
     input.baseCooltimeSec * (1 - cdRed / 100)

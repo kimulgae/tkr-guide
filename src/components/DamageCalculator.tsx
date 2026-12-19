@@ -13,35 +13,28 @@ interface Props {
 }
 
 const DEFAULT_INPUT: CalcInput = {
-  baseAtkA: 50000,
-  atkB: 0,
-  atkC: 20, // 화염 5세트
-  atkD: 10, // 전설 대군기
-  atkAD: 0,
-  hasUniqueEquip: true,
-  skillCoefPct: 450,
-  skDmgPct: 30,
-  dmgIncTargetPct: 20,
-  dmgFinalIncPct: 0,
+  displayedAtk: 50000,
   critRatePct: 50,
   critDmgPct: 180,
-  isMarked: false,
-  markedCritBonusPct: 30,
-  baseCooltimeSec: 7,
-  cdRedPct: 0,
-  enemyDef: 1500,
+  skDmgPct: 30,
+  dmgIncTargetPct: 20,
   defArpenPct: 0,
-  defenseK: 1000,
+  cdRedPct: 0,
+  skillCoefPct: 450,
+  baseCooltimeSec: 7,
+  extraAtkPct: 0,
+  extraFinalDmgPct: 0,
   vulnPct: 0,
-  enemyRecvRedPct: 0,
   isGroggy: false,
-  groggyMult: 1.5,
+  isMarked: false,
+  enemyDef: 1500,
+  enemyRecvRedPct: 0,
 };
 
 const ENEMY_PRESETS = [
   { label: "일반 쫄몹", def: 500, recvRed: 0 },
   { label: "스테이지 보스", def: 1500, recvRed: 0 },
-  { label: "고난도/레이드 보스", def: 3000, recvRed: 10 },
+  { label: "레이드 보스", def: 3000, recvRed: 10 },
 ];
 
 function NumField({
@@ -94,7 +87,6 @@ export default function DamageCalculator({ units }: Props) {
   const [selectedUnitId, setSelectedUnitId] = useState<string>("");
   const [input, setInput] = useState<CalcInput>(DEFAULT_INPUT);
   const [baselineDps, setBaselineDps] = useState<number | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const result = useMemo(() => calculateDamage(input), [input]);
 
@@ -114,7 +106,6 @@ export default function DamageCalculator({ units }: Props) {
     patch({
       baseCooltimeSec: u.cooltime || 7,
       skillCoefPct: coef,
-      hasUniqueEquip: Boolean(u.uniqueEquipment),
     });
   };
 
@@ -129,10 +120,10 @@ export default function DamageCalculator({ units }: Props) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100">
-            간편 데미지 계산기
+            데미지 계산기
           </h1>
           <p className="text-sm text-slate-400">
-            장수와 공격력을 넣고 버프 버튼만 눌러 예상 딜량과 세팅 효율을 비교해 보세요.
+            인게임 능력치 칸 숫자를 그대로 넣고, 버프·세팅 변경 시 딜 상승률을 비교합니다.
           </p>
         </div>
 
@@ -141,7 +132,7 @@ export default function DamageCalculator({ units }: Props) {
             onClick={() => setBaselineDps(result.skillDps)}
             className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/25"
           >
-            현재 딜 비교 기준 저장
+            현재 세팅 기준 저장
           </button>
           {baselineDps !== null && (
             <button
@@ -181,7 +172,7 @@ export default function DamageCalculator({ units }: Props) {
         </div>
       </div>
 
-      {/* 핵심 결과 카드 3개 */}
+      {/* 결과 요약 카드 */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4">
           <div className="flex items-center justify-between text-xs text-amber-200">
@@ -220,7 +211,7 @@ export default function DamageCalculator({ units }: Props) {
         </div>
 
         <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-4">
-          <div className="text-xs text-slate-400">최종 유효 공격력</div>
+          <div className="text-xs text-slate-400">전투 적용 공격력</div>
           <div className="mt-1 text-xl font-bold text-slate-100">
             {formatBigNumber(result.effectiveAtk)}
           </div>
@@ -230,73 +221,99 @@ export default function DamageCalculator({ units }: Props) {
         </div>
       </div>
 
-      {/* 간편 입력 패널 */}
-      <div className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-5">
-        {/* Step 1: 장수 & 공격력 */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <label className="flex flex-col gap-1 sm:col-span-2">
-            <span className="text-xs font-semibold text-amber-300">
-              1. 장수 선택 (쿨타임·스킬계수 자동 입력)
-            </span>
-            <select
-              value={selectedUnitId}
-              onChange={(e) => handleSelectUnit(e.target.value)}
-              className="w-full rounded-xl border border-slate-700/80 bg-[#090d16] px-3 py-2.5 text-sm text-slate-100 focus:border-amber-400 focus:outline-none"
-            >
-              <option value="">직접 입력 (장수 미선택)</option>
-              {sortedUnits.map((u) => (
-                <option key={u.id} value={u.id}>
-                  [{getGradeMeta(u.grade).label}] {u.name} (쿨타임 {u.cooltime}초)
-                </option>
-              ))}
-            </select>
-          </label>
+      {/* 메인 입력 영역 (2열) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* 좌측: 인게임 능력치 칸 */}
+        <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-5">
+          <div>
+            <h2 className="text-sm font-bold text-amber-300">
+              1. 인게임 능력치 칸 입력
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              내공·심법·보물 등이 합산된 게임 내 표기 수치를 그대로 적어주세요.
+            </p>
+          </div>
 
-          <NumField
-            label="2. 내 장수 공격력"
-            value={input.baseAtkA}
-            onChange={(v) => patch({ baseAtkA: v })}
-            suffix=""
-            step={1000}
-          />
+          <select
+            value={selectedUnitId}
+            onChange={(e) => handleSelectUnit(e.target.value)}
+            className="w-full rounded-xl border border-slate-700/80 bg-[#090d16] px-3 py-2.5 text-sm text-slate-100 focus:border-amber-400 focus:outline-none"
+          >
+            <option value="">장수 선택 (쿨타임·스킬계수 자동 입력)</option>
+            {sortedUnits.map((u) => (
+              <option key={u.id} value={u.id}>
+                [{getGradeMeta(u.grade).label}] {u.name} (쿨타임 {u.cooltime}초)
+              </option>
+            ))}
+          </select>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <NumField
+              label="표기 공격력"
+              value={input.displayedAtk}
+              onChange={(v) => patch({ displayedAtk: v })}
+              suffix=""
+              step={1000}
+            />
+            <NumField
+              label="스킬 계수"
+              value={input.skillCoefPct}
+              onChange={(v) => patch({ skillCoefPct: v })}
+              step={10}
+            />
+            <NumField
+              label="기본 쿨타임"
+              value={input.baseCooltimeSec}
+              onChange={(v) => patch({ baseCooltimeSec: v })}
+              suffix="초"
+              step={0.5}
+            />
+            <NumField
+              label="치명타 확률"
+              value={input.critRatePct}
+              onChange={(v) => patch({ critRatePct: v })}
+            />
+            <NumField
+              label="치명타 피해"
+              value={input.critDmgPct}
+              onChange={(v) => patch({ critDmgPct: v })}
+            />
+            <NumField
+              label="스킬 피해 증가"
+              value={input.skDmgPct}
+              onChange={(v) => patch({ skDmgPct: v })}
+            />
+            <NumField
+              label="적장/적병 피해"
+              value={input.dmgIncTargetPct}
+              onChange={(v) => patch({ dmgIncTargetPct: v })}
+            />
+            <NumField
+              label="방어력 관통"
+              value={input.defArpenPct}
+              onChange={(v) => patch({ defArpenPct: v })}
+            />
+            <NumField
+              label="쿨타임 감소"
+              value={input.cdRedPct}
+              onChange={(v) => patch({ cdRedPct: v })}
+            />
+          </div>
         </div>
 
-        {/* Step 2: 원클릭 핵심 버프/디버프 토글 */}
-        <div className="space-y-2 border-t border-slate-800/80 pt-4">
-          <div className="text-xs font-semibold text-amber-300">
-            3. 적용 버프 & 보스 상태 (클릭해서 켜고 끄기)
+        {/* 우측: 전투 버프 & 타겟 시뮬레이션 */}
+        <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-5">
+          <div>
+            <h2 className="text-sm font-bold text-amber-300">
+              2. 전투 버프 · 세팅 비교 시뮬레이션
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              상단 ‘기준 저장’을 누른 뒤 아래 버프를 켜고 끄면 딜 상승률(%)이 표시됩니다.
+            </p>
           </div>
+
+          {/* 원클릭 토글 */}
           <div className="flex flex-wrap gap-2 text-xs">
-            <button
-              onClick={() => patch({ hasUniqueEquip: !input.hasUniqueEquip })}
-              className={`rounded-xl border px-3 py-2 font-medium transition ${
-                input.hasUniqueEquip
-                  ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                  : "border-slate-700 bg-[#090d16] text-slate-400"
-              }`}
-            >
-              전용장비 (+50%)
-            </button>
-            <button
-              onClick={() => patch({ atkC: input.atkC >= 20 ? 0 : 20 })}
-              className={`rounded-xl border px-3 py-2 font-medium transition ${
-                input.atkC >= 20
-                  ? "border-orange-400 bg-orange-500/20 text-orange-200"
-                  : "border-slate-700 bg-[#090d16] text-slate-400"
-              }`}
-            >
-              화염 5세트 (+20%)
-            </button>
-            <button
-              onClick={() => patch({ atkD: input.atkD >= 10 ? 0 : 10 })}
-              className={`rounded-xl border px-3 py-2 font-medium transition ${
-                input.atkD >= 10
-                  ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                  : "border-slate-700 bg-[#090d16] text-slate-400"
-              }`}
-            >
-              전설 대군기 (+10%)
-            </button>
             <button
               onClick={() => patch({ vulnPct: input.vulnPct >= 30 ? 0 : 30 })}
               className={`rounded-xl border px-3 py-2 font-medium transition ${
@@ -328,14 +345,29 @@ export default function DamageCalculator({ units }: Props) {
               표식 치피 (+30%)
             </button>
           </div>
-        </div>
 
-        {/* Step 3: 상대(적) 프리셋 & 핵심 3스탯 */}
-        <div className="grid grid-cols-1 gap-4 border-t border-slate-800/80 pt-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <div className="text-xs font-semibold text-amber-300">
-              4. 타겟(적) 선택
-            </div>
+          {/* 추가 버프 직접 입력 */}
+          <div className="grid grid-cols-3 gap-3">
+            <NumField
+              label="전투 추가 공격력"
+              value={input.extraAtkPct}
+              onChange={(v) => patch({ extraAtkPct: v })}
+            />
+            <NumField
+              label="추가 최종 증뎀"
+              value={input.extraFinalDmgPct}
+              onChange={(v) => patch({ extraFinalDmgPct: v })}
+            />
+            <NumField
+              label="적 취약 (받피증)"
+              value={input.vulnPct}
+              onChange={(v) => patch({ vulnPct: v })}
+            />
+          </div>
+
+          {/* 타겟(적) 프리셋 */}
+          <div className="space-y-2 border-t border-slate-800/80 pt-4">
+            <div className="text-xs font-semibold text-slate-300">타겟(적) 프리셋</div>
             <div className="flex flex-wrap gap-2">
               {ENEMY_PRESETS.map((ep) => {
                 const active = input.enemyDef === ep.def;
@@ -357,107 +389,6 @@ export default function DamageCalculator({ units }: Props) {
               })}
             </div>
           </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <NumField
-              label="스킬 계수"
-              value={input.skillCoefPct}
-              onChange={(v) => patch({ skillCoefPct: v })}
-              step={10}
-            />
-            <NumField
-              label="치명타 확률"
-              value={input.critRatePct}
-              onChange={(v) => patch({ critRatePct: v })}
-            />
-            <NumField
-              label="치명타 피해"
-              value={input.critDmgPct}
-              onChange={(v) => patch({ critDmgPct: v })}
-            />
-          </div>
-        </div>
-
-        {/* 상세 설정 접기/펼치기 */}
-        <div className="border-t border-slate-800/80 pt-3">
-          <button
-            onClick={() => setShowAdvanced((v) => !v)}
-            className="flex w-full items-center justify-between rounded-xl bg-[#090d16] px-4 py-2.5 text-xs font-semibold text-slate-300 hover:text-amber-300"
-          >
-            <span>상세 스탯 설정 (A×B×C×D×AD 곱연산 · 쿨감 · 방관 · 방어상수)</span>
-            <span>{showAdvanced ? "▲ 접기" : "▼ 펼치기"}</span>
-          </button>
-
-          {showAdvanced && (
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <NumField
-                label="공격력 B (자질/대장군)"
-                value={input.atkB}
-                onChange={(v) => patch({ atkB: v })}
-              />
-              <NumField
-                label="공격력 C (화염세트)"
-                value={input.atkC}
-                onChange={(v) => patch({ atkC: v })}
-              />
-              <NumField
-                label="공격력 D (대군기/스킨)"
-                value={input.atkD}
-                onChange={(v) => patch({ atkD: v })}
-              />
-              <NumField
-                label="공격력 AD (추가 곱연산)"
-                value={input.atkAD}
-                onChange={(v) => patch({ atkAD: v })}
-              />
-              <NumField
-                label="스킬 피해 증가"
-                value={input.skDmgPct}
-                onChange={(v) => patch({ skDmgPct: v })}
-              />
-              <NumField
-                label="적장/적병 피해 증가"
-                value={input.dmgIncTargetPct}
-                onChange={(v) => patch({ dmgIncTargetPct: v })}
-              />
-              <NumField
-                label="최종/상태이상 증뎀"
-                value={input.dmgFinalIncPct}
-                onChange={(v) => patch({ dmgFinalIncPct: v })}
-              />
-              <NumField
-                label="기본 쿨타임"
-                value={input.baseCooltimeSec}
-                onChange={(v) => patch({ baseCooltimeSec: v })}
-                suffix="초"
-                step={0.5}
-              />
-              <NumField
-                label="쿨타임 감소"
-                value={input.cdRedPct}
-                onChange={(v) => patch({ cdRedPct: v })}
-              />
-              <NumField
-                label="방어력 관통"
-                value={input.defArpenPct}
-                onChange={(v) => patch({ defArpenPct: v })}
-              />
-              <NumField
-                label="적 방어력"
-                value={input.enemyDef}
-                onChange={(v) => patch({ enemyDef: v })}
-                suffix=""
-                step={100}
-              />
-              <NumField
-                label="방어 상수 K"
-                value={input.defenseK}
-                onChange={(v) => patch({ defenseK: v })}
-                suffix=""
-                step={100}
-              />
-            </div>
-          )}
         </div>
       </div>
     </div>
