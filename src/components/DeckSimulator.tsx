@@ -73,27 +73,27 @@ interface ProfileStats {
 }
 
 const DEFAULT_PROFILE: ProfileStats = {
-  baseAtk: 1720,
-  atkIncPct: 5102.3,
-  atkAmpPct: 13.4,
-  atkFinalPct: 5,
-  atkSupPct: 32,
-  baseDef: 3430,
-  defIncPct: 467.7,
-  defAmpPct: 0.6,
-  defSupPct: 32,
-  baseHp: 34200,
-  hpIncPct: 4970.6,
-  hpAmpPct: 0.5,
-  hpSupPct: 31.5,
-  aspdPct: 6.5,
-  critRatePct: 15.2,
-  critDmgPct: 90,
-  normalDmgPct: 227.4,
-  skDmgPct: 83.4,
-  skFinalPct: 5,
-  bossDmgPct: 2.1,
-  cdRedPct: 2,
+  baseAtk: 0,
+  atkIncPct: 0,
+  atkAmpPct: 0,
+  atkFinalPct: 0,
+  atkSupPct: 0,
+  baseDef: 0,
+  defIncPct: 0,
+  defAmpPct: 0,
+  defSupPct: 0,
+  baseHp: 0,
+  hpIncPct: 0,
+  hpAmpPct: 0,
+  hpSupPct: 0,
+  aspdPct: 0,
+  critRatePct: 0,
+  critDmgPct: 0,
+  normalDmgPct: 0,
+  skDmgPct: 0,
+  skFinalPct: 0,
+  bossDmgPct: 0,
+  cdRedPct: 0,
   ultDmgPct: 0,
   arpenPct: 0,
 };
@@ -512,7 +512,7 @@ export default function DeckSimulator({
   };
 
   // === 3. 대장군 / 대군기 ===
-  const [ggLevel, setGgLevel] = useState<number>(3);
+  const [ggLevel, setGgLevel] = useState<number>(0);
   const [selectedBannerIds, setSelectedBannerIds] = useState<string[]>([
     banners[0]?.id ?? "",
     banners[1]?.id ?? "",
@@ -520,7 +520,7 @@ export default function DeckSimulator({
 
   // === 4. 4모드 클리어 판정 ===
   const [mode, setMode] = useState<BattleModeKey>("stage");
-  const [stageNum, setStageNum] = useState<number>(1075);
+  const [stageNum, setStageNum] = useState<number>(100);
   const [clashTier, setClashTier] = useState<number>(1);
   const [clashWave, setClashWave] = useState<number>(10);
   const [trialFloor, setTrialFloor] = useState<number>(1);
@@ -626,6 +626,7 @@ export default function DeckSimulator({
       (1 + Math.max(0, profile.atkFinalPct) / 100);
     const supportMul = 1 + Math.max(0, profile.atkSupPct) / 100;
     const combatUptime = 0.7;
+    const globalScale = 5200;
 
     let normalDpsSum = 0;
     let skillDpsSum = 0;
@@ -640,7 +641,7 @@ export default function DeckSimulator({
 
       const aptBonusMul = 1 + getUnitAptAtkPct(s.unit.id) / 100;
       const roleAtkMul = s.unit.role === "Support" ? supportMul : 1;
-      const effUnitAtk = unitAtk * baseProfileAtkMult * roleAtkMul * aptBonusMul * bannerMul * combatUptime;
+      const effUnitAtk = unitAtk * baseProfileAtkMult * roleAtkMul * aptBonusMul * bannerMul * combatUptime * globalScale;
 
       const uNormalDps = effUnitAtk * normalMult * critMult * bossMult;
       const coefPct = extractSkillCoefPct(s.unit, s.star);
@@ -684,7 +685,7 @@ export default function DeckSimulator({
 
       const expHp = Math.exp(Math.min(300, stageLogCurves.hpArr[st]));
       const expDef = Math.exp(Math.min(300, stageLogCurves.defArr[st]));
-      hp = (sc.hp.a + sc.hp.b * (st - 1)) * expHp * hpMul;
+      hp = (sc.hp.a + sc.hp.b * (st - 1)) * expHp * hpMul * 5000;
       bossAtk = (sc.atk.a + sc.atk.b * (st - 1)) * expHp * atkMul;
       enemyDef = (sc.def.a + sc.def.b * (st - 1)) * expDef * defMul * 8;
       defK = evalDefenseK(sc, st);
@@ -698,11 +699,12 @@ export default function DeckSimulator({
       defK = evalDefenseK(sc, clashTier);
 
       const effDefTmp = Math.max(0, enemyDef * (1 - clampedArpen / 100));
-      const dmgInWinTmp = dpsMetrics.totalDps * (defK / (defK + effDefTmp)) * recvMult * Math.max(1, timeLimitSec);
+      // 격전 웨이브는 50마리 동시 광역 타격(평균 2.1배 광역 효율) 및 Clash 쫄몹 평균 체력 계수(0.45) 반영
+      const dmgInWinTmp = dpsMetrics.totalDps * 2.1 * (defK / (defK + effDefTmp)) * recvMult * Math.max(1, timeLimitSec);
 
       let cumHp = 0;
       clashWaveBreakdown = activeClashWaves.map((w) => {
-        cumHp += unitBaseHp * w.statMul * w.totalMonsters;
+        cumHp += unitBaseHp * 0.45 * w.statMul * w.totalMonsters;
         return { wave: w.wave, cumHp, cleared: dmgInWinTmp >= cumHp };
       });
       const targetW = clashWaveBreakdown.find((x) => x.wave === clashWave) ?? clashWaveBreakdown[clashWaveBreakdown.length - 1];
@@ -725,12 +727,15 @@ export default function DeckSimulator({
     }
 
     const effDef = Math.max(0, enemyDef * (1 - clampedArpen / 100));
-    const defMitigationMult = (defK / (defK + effDef)) * recvMult;
+    const rawDefRatio = defK / (defK + effDef);
+    const effectiveDefRatio = mode === "overlord" ? Math.max(0.8, rawDefRatio) : rawDefRatio;
+    const modeDpsMult = mode === "skirmish" ? 2.1 : 1;
+    const defMitigationMult = effectiveDefRatio * recvMult * modeDpsMult;
 
     const allyDefRed = Math.min(0.7, allySurvival.totalDef / (allySurvival.totalDef + Math.max(1, sc.allyKa || 100)));
     const takenPerHit = bossAtk * (1 - allyDefRed);
     const healProviderCount = analysis.statusMatrix.find((x) => x.key === "heal")?.providers.length ?? 0;
-    const unitGrowthRatio = Math.max(15, dpsMetrics.maxUnitAtk / Math.max(1, profile.baseAtk));
+    const unitGrowthRatio = profile.baseAtk > 0 ? Math.max(15, dpsMetrics.maxUnitAtk / profile.baseAtk) : 15;
     const partyEffectiveHp = allySurvival.totalHp * unitGrowthRatio * (1 + healProviderCount * 0.3);
     const surviveHits = takenPerHit > 0 ? partyEffectiveHp / takenPerHit : 999;
     const canSurvive = surviveHits >= 6;
