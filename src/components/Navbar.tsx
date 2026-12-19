@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation";
 const NAV_ITEMS = [
   { href: "/", label: "도감", fullLabel: "장수 도감", icon: "📖" },
   { href: "/deck", label: "덱 시뮬", fullLabel: "덱 시뮬레이터", icon: "⚔️" },
-  { href: "/calc", label: "계산기", fullLabel: "데미지 계산기", icon: "🧮" },
 ];
 
 export default function Navbar() {
@@ -46,7 +45,7 @@ export default function Navbar() {
 
       {/* 모바일 전용 하단 고정 탭바 */}
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-[#090d16]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] md:hidden">
-        <div className="grid h-15 grid-cols-3">
+        <div className="grid h-15 grid-cols-2">
           {NAV_ITEMS.map((item) => {
             const active = pathname === item.href;
             return (
