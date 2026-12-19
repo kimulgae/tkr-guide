@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   DeckSlot,
   analyzeDeck,
@@ -23,7 +23,6 @@ import {
   UnitStarStat,
   getGradeMeta,
   tCamp,
-  tRole,
   tTendency,
 } from "@/types/db";
 
@@ -40,7 +39,67 @@ interface Props {
   hegemonPhases?: HegemonPhase[];
 }
 
+interface UnitAptitudePair {
+  el1: string;
+  cnt1: number;
+  el2: string;
+  cnt2: number;
+}
+
+interface ProfileStats {
+  baseAtk: number;
+  atkIncPct: number;
+  atkAmpPct: number;
+  atkFinalPct: number;
+  atkSupPct: number;
+  baseDef: number;
+  defIncPct: number;
+  defAmpPct: number;
+  defSupPct: number;
+  baseHp: number;
+  hpIncPct: number;
+  hpAmpPct: number;
+  hpSupPct: number;
+  aspdPct: number;
+  critRatePct: number;
+  critDmgPct: number;
+  normalDmgPct: number;
+  skDmgPct: number;
+  skFinalPct: number;
+  bossDmgPct: number;
+  cdRedPct: number;
+  ultDmgPct: number;
+  arpenPct: number;
+}
+
+const DEFAULT_PROFILE: ProfileStats = {
+  baseAtk: 1720,
+  atkIncPct: 5102.3,
+  atkAmpPct: 13.4,
+  atkFinalPct: 5,
+  atkSupPct: 32,
+  baseDef: 3430,
+  defIncPct: 467.7,
+  defAmpPct: 0.6,
+  defSupPct: 32,
+  baseHp: 34200,
+  hpIncPct: 4970.6,
+  hpAmpPct: 0.5,
+  hpSupPct: 31.5,
+  aspdPct: 6.5,
+  critRatePct: 15.2,
+  critDmgPct: 90,
+  normalDmgPct: 227.4,
+  skDmgPct: 83.4,
+  skFinalPct: 5,
+  bossDmgPct: 2.1,
+  cdRedPct: 2,
+  ultDmgPct: 0,
+  arpenPct: 0,
+};
+
 const MAX_SLOTS = 7;
+const PROFILE_STORAGE_KEY = "tkgo_profile_stats_v3";
 
 // content_battle_scaleTable.json 실제 수치 기본 내장
 const FALLBACK_BATTLE_SCALES: Record<BattleModeKey, BattleScaleEntry> = {
@@ -127,12 +186,9 @@ const FALLBACK_STAGE_DATA: StageData = {
   ],
 };
 
-/** content_battle_scaleTable 공식: (a + b * (n - 1)) * c^(n - 1) */
 function evalScaleCurve(curve: ScaleCurve, tier: number): number {
   const n = Math.max(1, tier);
-  const linear = curve.a + curve.b * (n - 1);
-  const exp = Math.pow(Math.max(0.01, curve.c), n - 1);
-  return linear * exp;
+  return (curve.a + curve.b * (n - 1)) * Math.pow(Math.max(0.01, curve.c), n - 1);
 }
 
 function evalDefenseK(scale: BattleScaleEntry, tier: number): number {
@@ -141,11 +197,26 @@ function evalDefenseK(scale: BattleScaleEntry, tier: number): number {
   return Math.max(1, (scale.enemyKa + scale.kb * (n - 1)) * Math.pow(scale.kc, n - 1));
 }
 
+function extractSkillCoefPct(unit: Unit): number {
+  for (const s of unit.activeSkills ?? []) {
+    const v = parseFloat(String(s.statValue ?? "").replace(/[^0-9.]/g, ""));
+    if (Number.isFinite(v) && v >= 50) return v;
+  }
+  for (const d of unit.skillDescs ?? []) {
+    const m = d.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) {
+      const v = parseFloat(m[1]);
+      if (v >= 80 && v <= 5000) return v;
+    }
+  }
+  return 350;
+}
+
 function SmallIcon({ icon, alt }: { icon: string; alt: string }) {
   const [err, setErr] = useState(false);
   if (!icon || err) {
     return (
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-[11px] font-bold text-slate-400 sm:h-11 sm:w-11">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-xs font-bold text-slate-400">
         {alt.slice(0, 2)}
       </div>
     );
@@ -155,7 +226,7 @@ function SmallIcon({ icon, alt }: { icon: string; alt: string }) {
       src={`/icons/${icon}.png`}
       alt={alt}
       onError={() => setErr(true)}
-      className="h-10 w-10 shrink-0 rounded-xl border border-slate-700 bg-slate-900 object-cover sm:h-11 sm:w-11"
+      className="h-10 w-10 shrink-0 rounded-xl border border-slate-700 bg-slate-900 object-cover"
     />
   );
 }
@@ -173,7 +244,6 @@ export default function DeckSimulator({
   aptitudeSets,
   battleScales,
   grandGeneralLevels,
-  unitStarStats,
   stageData,
   clashWaves,
   trialStages,
@@ -204,44 +274,52 @@ export default function DeckSimulator({
     ? hegemonPhases
     : Array.from({ length: 10 }, (_, i) => ({ phase: i + 1, hpPercent: (i + 1) * 10, amount: (i + 1) * 10 }));
 
-  // === 기존 덱 상태 ===
+  // === 1. 덱 & 장수별 복합 자질 상태 ===
   const [slots, setSlots] = useState<(DeckSlot | null)[]>(Array(MAX_SLOTS).fill(null));
-  const [maxCost, setMaxCost] = useState<number>(45);
+  const [unitAptitudes, setUnitAptitudes] = useState<Record<string, UnitAptitudePair>>({});
+  const [maxCost, setMaxCost] = useState<number>(39);
   const [defaultFiveStar, setDefaultFiveStar] = useState<boolean>(false);
   const [query, setQuery] = useState("");
   const [tendencyFilter, setTendencyFilter] = useState("ALL");
   const [gradeFilter, setGradeFilter] = useState("ALL");
 
-  // === 통합 시뮬레이터 상태 ===
+  // === 2. 프로필 능력치 (1회 입력, localStorage 자동 저장) ===
+  const [profile, setProfile] = useState<ProfileStats>(DEFAULT_PROFILE);
+  const [profileOpen, setProfileOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (saved) setProfile({ ...DEFAULT_PROFILE, ...JSON.parse(saved) });
+    } catch {}
+  }, []);
+
+  const updateProfile = <K extends keyof ProfileStats>(key: K, val: number) => {
+    setProfile((prev) => {
+      const next = { ...prev, [key]: val };
+      try {
+        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  // === 3. 대장군 / 대군기 / 알파벳 단위 ===
   const [unitBase, setUnitBase] = useState<1000 | 10000>(1000);
-  const [ggLevel, setGgLevel] = useState<number>(4);
+  const [ggLevel, setGgLevel] = useState<number>(3);
   const [selectedBannerIds, setSelectedBannerIds] = useState<string[]>([
     banners[0]?.id ?? "",
     banners[1]?.id ?? "",
   ]);
-  const [aptElement, setAptElement] = useState<string>(aptitudeSets[0]?.element ?? "Fire");
-  const [aptSetCount, setAptSetCount] = useState<number>(5);
-  const [extraAtkBPct, setExtraAtkBPct] = useState<number>(0);
 
-  // 4개 모드 (단계 + 내부 웨이브/페이즈 2중 구조)
+  // === 4. 4모드 클리어 판정 (기준 보스 제거, 스테이지 번호만으로 자동 판정) ===
   const [mode, setMode] = useState<BattleModeKey>("stage");
-  const [stageNum, setStageNum] = useState<number>(100);
-  const [calibStage, setCalibStage] = useState<number>(100);
-  const [calibHpStr, setCalibHpStr] = useState<string>("5C");
-
-  // 격전: 단계(1~50) + 내부 1~10웨이브
+  const [stageNum, setStageNum] = useState<number>(1075);
   const [clashTier, setClashTier] = useState<number>(1);
   const [clashWave, setClashWave] = useState<number>(10);
-
-  // 시련: 1~34단계
   const [trialFloor, setTrialFloor] = useState<number>(1);
-
-  // 패왕결전: 단계(1~50) + 내부 10%~100% 10페이즈
   const [overlordTier, setOverlordTier] = useState<number>(1);
-
-  // 전투 공통 파라미터
-  const [timeLimitSec, setTimeLimitSec] = useState<number>(60);
-  const [arpenPct, setArpenPct] = useState<number>(0);
+  const [timeLimitSec, setTimeLimitSec] = useState<number>(30); // StageBossLimitTime = 30초
   const [recvRedPct, setRecvRedPct] = useState<number>(0);
 
   const validUnits = useMemo(() => units.filter((u) => u.skillNames.length > 0), [units]);
@@ -256,7 +334,7 @@ export default function DeckSimulator({
     [ggLevels, ggLevel]
   );
 
-  // 5,000스테이지 로그 누적 성장 곡선
+  // 5,000스테이지 보스 HP 로그 누적 성장 곡선 (stage 1 기준 자동 계산)
   const stageLogHp = useMemo(() => {
     const maxSt = activeStageData.maxStage || 5000;
     const bg = [...activeStageData.bossGrowth].sort((a, b) => a.stageFrom - b.stageFrom);
@@ -274,30 +352,50 @@ export default function DeckSimulator({
     return arr;
   }, [activeStageData]);
 
-  const getStarMult = (grade: string, star: number): number => {
-    if (star <= 0) return 1;
-    if (!unitStarStats?.length) return 1 + star * 0.15;
-    const row = unitStarStats.find((r) => r.star === star);
-    const base = unitStarStats.find((r) => r.star === 1);
-    const key = grade as keyof UnitStarStat;
-    const v = Number(row?.[key] ?? 100);
-    const b = Number(base?.[key] ?? 100);
-    return b > 0 ? v / b : 1;
+  // 프로필 합산 생존 스탯 (체력 & 방어력)
+  const allySurvival = useMemo(() => {
+    const totalHp =
+      profile.baseHp *
+      (1 + profile.hpIncPct / 100) *
+      (1 + profile.hpAmpPct / 100) *
+      (1 + profile.hpSupPct / 100);
+    const totalDef =
+      profile.baseDef *
+      (1 + profile.defIncPct / 100) *
+      (1 + profile.defAmpPct / 100) *
+      (1 + profile.defSupPct / 100);
+    return { totalHp, totalDef };
+  }, [profile]);
+
+  // 장수별 자질(복합 2세트+3세트 등) AtkC 보너스 계산
+  const getUnitAptAtkPct = (unitId: string): number => {
+    const pair = unitAptitudes[unitId];
+    if (!pair) return 0;
+    let pct = 0;
+    [
+      { el: pair.el1, cnt: pair.cnt1 },
+      { el: pair.el2, cnt: pair.cnt2 },
+    ].forEach(({ el, cnt }) => {
+      if (!el || cnt < 2) return;
+      const obj = aptitudeSets.find((a) => a.element === el);
+      if (obj && obj.stat.toLowerCase().includes("atk")) {
+        pct += Number(obj.bonus[String(cnt)] ?? 0);
+      }
+    });
+    return pct;
   };
 
-  // 최종 7인 덱 DPS 계산 (A × B × C × D)
+  // 최종 7인 덱 DPS (장수별 표기 공격력 × 평타/스킬/오의 자동 합산)
   const dpsMetrics = useMemo(() => {
-    const baseDpsSum = slots.reduce((sum, s) => {
-      if (!s) return sum;
-      return sum + parseAlphaNumber(s.dpsStr, unitBase) * getStarMult(s.unit.grade, s.star);
-    }, 0);
+    const critRate = Math.min(1, Math.max(0, profile.critRatePct / 100));
+    const critMult = 1 + critRate * Math.max(0, profile.critDmgPct / 100);
+    const normalMult = (1 + profile.aspdPct / 100) * (1 + profile.normalDmgPct / 100);
+    const skillMult = (1 + profile.skDmgPct / 100) * (1 + profile.skFinalPct / 100);
+    const ultMult = 1 + profile.ultDmgPct / 100;
+    const bossMult = 1 + profile.bossDmgPct / 100;
+    const cdRed = Math.min(70, Math.max(0, profile.cdRedPct));
 
-    const bucketBMul = 1 + ((currentGg?.atkB ?? 0) + extraAtkBPct) / 100;
-
-    const aptObj = aptitudeSets.find((a) => a.element === aptElement);
-    const aptSetBonus = aptObj && aptSetCount >= 2 ? Number(aptObj.bonus[String(aptSetCount)] ?? 0) : 0;
-    const bucketCMul = 1 + aptSetBonus / 100;
-
+    // 대군기 공격 보너스
     let bannerAtkPct = 0;
     const slotCount = currentGg?.bannerSlotCount ?? 0;
     for (let i = 0; i < slotCount; i++) {
@@ -307,16 +405,42 @@ export default function DeckSimulator({
         if (st.toLowerCase().includes("atk")) bannerAtkPct += b.values[idx] ?? 0;
       });
     }
-    const bucketDMul = 1 + bannerAtkPct / 100;
+    const bannerMul = 1 + bannerAtkPct / 100;
 
-    const finalDeckDps = baseDpsSum * bucketBMul * bucketCMul * bucketDMul;
-    return { baseDpsSum, bucketBMul, bucketCMul, bucketDMul, aptSetBonus, bannerAtkPct, finalDeckDps };
-  }, [slots, unitBase, unitStarStats, currentGg, extraAtkBPct, aptitudeSets, aptElement, aptSetCount, banners, selectedBannerIds]);
+    let normalDpsSum = 0;
+    let skillDpsSum = 0;
+    let totalDps = 0;
 
-  // 4개 모드 목표 HP · 방어력 · 방어상수 K · 클리어 판정
+    slots.forEach((s) => {
+      if (!s) return;
+      const unitAtk = parseAlphaNumber(s.dpsStr, unitBase);
+      if (unitAtk <= 0) return;
+
+      const aptBonusMul = 1 + getUnitAptAtkPct(s.unit.id) / 100;
+      const effUnitAtk = unitAtk * aptBonusMul * bannerMul;
+
+      // 평타 DPS (초당 기본 1회 공격 기준 × 공속 × 일반피증)
+      const uNormalDps = effUnitAtk * normalMult * critMult * bossMult;
+
+      // 스킬/오의 DPS (장수 실제 스킬 계수 & 쿨타임 자동 반영)
+      const coefPct = extractSkillCoefPct(s.unit);
+      const baseCd = Math.max(2, s.unit.cooltime || 7);
+      const effCd = Math.max(0.5, baseCd * (1 - cdRed / 100));
+      const uSkillDps = ((effUnitAtk * (coefPct / 100) * skillMult * ultMult) / effCd) * critMult * bossMult;
+
+      normalDpsSum += uNormalDps;
+      skillDpsSum += uSkillDps;
+      totalDps += uNormalDps + uSkillDps;
+    });
+
+    return { normalDpsSum, skillDpsSum, totalDps, bannerAtkPct, critMult };
+  }, [slots, unitBase, profile, unitAptitudes, aptitudeSets, currentGg, banners, selectedBannerIds]);
+
+  // 4개 모드 클리어 판정 (딜 판정 + 생존 판정 동시)
   const clearSim = useMemo(() => {
     const sc = scales[mode];
     let hp = 0;
+    let bossAtk = 0;
     let enemyDef = 0;
     let defK = 1000;
     let label = "";
@@ -324,65 +448,72 @@ export default function DeckSimulator({
     let memo = "";
     let clashWaveBreakdown: Array<{ wave: number; cumHp: number; cleared: boolean }> = [];
 
-    const clampedArpen = Math.min(100, Math.max(0, arpenPct));
+    const clampedArpen = Math.min(100, Math.max(0, profile.arpenPct));
     const recvMult = Math.max(0.05, 1 - Math.min(95, recvRedPct) / 100);
 
     if (mode === "stage") {
       const maxSt = activeStageData.maxStage || 5000;
       const st = Math.max(1, Math.min(maxSt, stageNum));
-      const calSt = Math.max(1, Math.min(maxSt, calibStage));
-      const calHp = Math.max(1, parseAlphaNumber(calibHpStr, unitBase));
-      const calOv = activeStageData.overrides[String(calSt)];
-      const curOv = activeStageData.overrides[String(st)];
-      const calMul = calOv?.hpMul || 1;
-      const curMul = curOv?.hpMul || 1;
-      const logDiff = (stageLogHp[st] - stageLogHp[calSt]) + Math.log(curMul / calMul);
-      hp = calHp * Math.exp(Math.max(-300, Math.min(300, logDiff)));
-      enemyDef = evalScaleCurve(sc.def, st) * (curOv?.defMul || 1);
+      const ov = activeStageData.overrides[String(st)];
+      const hpMul = ov?.hpMul || 1;
+      const atkMul = ov?.atkMul || 1;
+      const defMul = ov?.defMul || 1;
+
+      // 기준 보스 입력 없이 stage 1 기본값(a + b*(n-1)) × 누적 hp_c × hp_multiplier 자동 산출
+      const baseLinearHp = sc.hp.a + sc.hp.b * (st - 1);
+      hp = baseLinearHp * Math.exp(Math.min(300, stageLogHp[st])) * hpMul;
+      bossAtk = evalScaleCurve(sc.atk, st) * atkMul;
+      enemyDef = evalScaleCurve(sc.def, st) * defMul;
       defK = evalDefenseK(sc, st);
-      isGateBoss = !!curOv?.isGate;
-      memo = curOv?.memo ? `${curOv.memo} (HP ×${curMul})` : (isGateBoss ? `벽 보스 (HP ×${curMul})` : "");
-      label = `${st}스테이지${isGateBoss ? ` (×${curMul})` : ""}`;
+      isGateBoss = !!ov?.isGate;
+      memo = ov?.memo ? `${ov.memo} (HP ×${hpMul} / ATK ×${atkMul})` : (isGateBoss ? `벽 보스 (HP ×${hpMul})` : "");
+      label = `${st}스테이지${isGateBoss ? ` (×${hpMul})` : ""}`;
     } else if (mode === "skirmish") {
-      // 격전: 단계(clashTier) 기본 HP × 내부 웨이브(1~clashWave) 누적
       const unitBaseHp = evalScaleCurve(sc.hp, clashTier);
+      bossAtk = evalScaleCurve(sc.atk, clashTier);
       enemyDef = evalScaleCurve(sc.def, clashTier);
       defK = evalDefenseK(sc, clashTier);
 
       const effDefTmp = Math.max(0, enemyDef * (1 - clampedArpen / 100));
-      const dmgInWinTmp = dpsMetrics.finalDeckDps * (defK / (defK + effDefTmp)) * recvMult * Math.max(1, timeLimitSec);
+      const dmgInWinTmp = dpsMetrics.totalDps * (defK / (defK + effDefTmp)) * recvMult * Math.max(1, timeLimitSec);
 
       let cumHp = 0;
       clashWaveBreakdown = activeClashWaves.map((w) => {
-        const waveHp = unitBaseHp * w.statMul * w.totalMonsters;
-        cumHp += waveHp;
+        cumHp += unitBaseHp * w.statMul * w.totalMonsters;
         return { wave: w.wave, cumHp, cleared: dmgInWinTmp >= cumHp };
       });
       const targetW = clashWaveBreakdown.find((x) => x.wave === clashWave) ?? clashWaveBreakdown[clashWaveBreakdown.length - 1];
       hp = targetW?.cumHp ?? unitBaseHp * 50;
       const clearedCount = clashWaveBreakdown.filter((x) => x.cleared).length;
-      label = `격전 ${clashTier}단계 · 1~${clashWave}웨이브 누적`;
+      label = `격전 ${clashTier}단계 · 1~${clashWave}웨이브`;
       memo = `제한시간 내 ${clearedCount} / ${activeClashWaves.length} 웨이브 돌파 가능`;
     } else if (mode === "trial") {
       hp = evalScaleCurve(sc.hp, trialFloor);
+      bossAtk = evalScaleCurve(sc.atk, trialFloor);
       enemyDef = evalScaleCurve(sc.def, trialFloor);
       defK = evalDefenseK(sc, trialFloor);
       label = `시련 ${trialFloor}단계`;
     } else {
-      // 패왕결전: 단계(overlordTier) 총 HP + 내부 10%~100% 페이즈
       hp = evalScaleCurve(sc.hp, overlordTier);
+      bossAtk = evalScaleCurve(sc.atk, overlordTier);
       enemyDef = evalScaleCurve(sc.def, overlordTier);
       defK = evalDefenseK(sc, overlordTier);
-      label = `패왕결전 ${overlordTier}단계 (10~100% 페이즈)`;
+      label = `패왕결전 ${overlordTier}단계`;
     }
 
     const effDef = Math.max(0, enemyDef * (1 - clampedArpen / 100));
     const defMitigationMult = (defK / (defK + effDef)) * recvMult;
     const defRedPct = (1 - defK / (defK + effDef)) * 100;
 
+    // 생존 판정 (아군 방어 감쇄 상한 70% 적용: MainStageAllyDefenseReductionCap = 70)
+    const allyDefRed = Math.min(0.7, allySurvival.totalDef / (allySurvival.totalDef + Math.max(1, sc.allyKa || 100)));
+    const takenPerHit = bossAtk * (1 - allyDefRed);
+    const surviveHits = takenPerHit > 0 ? allySurvival.totalHp / takenPerHit : 999;
+    const canSurvive = surviveHits >= 8; // 보스 공격 8회 이상 버팀 기준
+
     const res = simulateClear(
       { mode, id: label, label, hp, def: enemyDef, recvRedPct, timeLimitSec, isGateBoss },
-      dpsMetrics.finalDeckDps,
+      dpsMetrics.totalDps,
       defMitigationMult
     );
 
@@ -391,11 +522,11 @@ export default function DeckSimulator({
       memo = `${overlordTier}단계 도달 페이즈: ${hitPhases} / ${activeHegemonPhases.length} (${Math.min(100, res.hpRatioPct).toFixed(1)}%)`;
     }
 
-    return { ...res, label, hp, enemyDef, defK, defRedPct, memo, isGateBoss, clashWaveBreakdown };
+    return { ...res, label, hp, bossAtk, enemyDef, defK, defRedPct, canSurvive, surviveHits, memo, isGateBoss, clashWaveBreakdown };
   }, [
-    mode, scales, stageNum, calibStage, calibHpStr, clashTier, clashWave, trialFloor, overlordTier,
-    timeLimitSec, arpenPct, recvRedPct, unitBase, activeStageData, activeClashWaves,
-    activeHegemonPhases, stageLogHp, dpsMetrics.finalDeckDps,
+    mode, scales, stageNum, clashTier, clashWave, trialFloor, overlordTier,
+    timeLimitSec, profile.arpenPct, recvRedPct, activeStageData, activeClashWaves,
+    activeHegemonPhases, stageLogHp, dpsMetrics.totalDps, allySurvival,
   ]);
 
   const filterOptions = useMemo(() => {
@@ -432,8 +563,8 @@ export default function DeckSimulator({
     const emptyIdx = slots.findIndex((s) => s === null);
     if (emptyIdx === -1) return;
     const next = [...slots];
-    const startStar = unit.grade === "Legendary" && defaultFiveStar ? 5 : 0;
-    next[emptyIdx] = { unit, isFiveStar: startStar >= 5, star: startStar, dpsStr: "10B" };
+    const startStar = unit.grade === "Legendary" && defaultFiveStar ? 5 : 1;
+    next[emptyIdx] = { unit, isFiveStar: startStar >= 5, star: startStar, dpsStr: "100A" };
     setSlots(next);
   };
 
@@ -460,6 +591,19 @@ export default function DeckSimulator({
     setSlots(next);
   };
 
+  const updateUnitApt = (unitId: string, patch: Partial<UnitAptitudePair>) => {
+    setUnitAptitudes((prev) => ({
+      ...prev,
+      [unitId]: {
+        el1: prev[unitId]?.el1 ?? "",
+        cnt1: prev[unitId]?.cnt1 ?? 0,
+        el2: prev[unitId]?.el2 ?? "",
+        cnt2: prev[unitId]?.cnt2 ?? 0,
+        ...patch,
+      },
+    }));
+  };
+
   const toggleAllLegendaryFiveStar = () => {
     const nextState = !defaultFiveStar;
     setDefaultFiveStar(nextState);
@@ -476,7 +620,7 @@ export default function DeckSimulator({
   const costRatio = Math.min(100, Math.round((analysis.totalCost / Math.max(1, maxCost)) * 100));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 text-sm">
       {/* 상단 헤더 */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
@@ -484,7 +628,7 @@ export default function DeckSimulator({
             덱 + 데미지 + 4모드 클리어 시뮬레이터
           </h1>
           <p className="text-sm text-slate-400">
-            관우(기 6) · 전설 5성+(기 -1) · 0~20성(200레벨) · content_battle_scaleTable 실공식 연동
+            프로필 능력치 1회 입력(자동저장) · 장수별 복합 자질(예: 화염2+금속3) · 스테이지 번호 자동 판정
           </p>
         </div>
 
@@ -507,12 +651,10 @@ export default function DeckSimulator({
           <button
             onClick={toggleAllLegendaryFiveStar}
             className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-              defaultFiveStar
-                ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                : "border-slate-700/80 bg-[#0f1624] text-slate-300 hover:border-slate-500"
+              defaultFiveStar ? "border-amber-400 bg-amber-500/20 text-amber-200" : "border-slate-700/80 bg-[#0f1624] text-slate-300"
             }`}
           >
-            ★ 전설 일괄 5성 ({defaultFiveStar ? "ON" : "OFF"})
+            ★ 전설 5성 ({defaultFiveStar ? "ON" : "OFF"})
           </button>
 
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1624] px-3 py-1.5 text-xs">
@@ -522,153 +664,208 @@ export default function DeckSimulator({
               min={10}
               max={80}
               value={maxCost}
-              onChange={(e) => setMaxCost(Number(e.target.value) || 45)}
+              onChange={(e) => setMaxCost(Number(e.target.value) || 39)}
               className="w-12 rounded bg-[#090d16] px-1.5 py-0.5 text-center font-bold text-amber-300 focus:outline-none"
             />
-            {[40, 45, 50].map((preset) => (
-              <button
-                key={preset}
-                onClick={() => setMaxCost(preset)}
-                className={`rounded px-1.5 py-0.5 text-[11px] ${maxCost === preset ? "bg-amber-500/20 text-amber-300" : "text-slate-400 hover:text-white"}`}
-              >
-                {preset}
-              </button>
-            ))}
           </div>
 
           <button
             onClick={clearDeck}
-            className="rounded-xl border border-slate-700/80 bg-[#0f1624] px-3 py-2 text-xs text-slate-300 hover:border-slate-500 hover:text-white"
+            className="rounded-xl border border-slate-700/80 bg-[#0f1624] px-3 py-2 text-xs text-slate-300 hover:text-white"
           >
             비우기
           </button>
         </div>
       </div>
 
-      {/* 7인 덱 슬롯 */}
-      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-3.5 sm:p-4">
+      {/* 7인 덱 슬롯 (장수별 성급 + 표기 공격력 + 복합 자질 2슬롯) */}
+      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4">
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-300">
+          <div className="flex items-center justify-between text-sm">
+            <span className="font-semibold text-slate-200">
               편성 기(Cost) · {slots.filter(Boolean).length} / {MAX_SLOTS}명
             </span>
             <span className={`font-bold ${analysis.isOverCost ? "text-rose-400" : "text-amber-300"}`}>
               {analysis.totalCost} / {maxCost}
-              {analysis.isOverCost && " (상한 초과!)"}
+              {analysis.isOverCost && " (초과)"}
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-            <div
-              className={`h-full transition-all ${analysis.isOverCost ? "bg-rose-500" : "bg-amber-400"}`}
-              style={{ width: `${costRatio}%` }}
-            />
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className={`h-full transition-all ${analysis.isOverCost ? "bg-rose-500" : "bg-amber-400"}`} style={{ width: `${costRatio}%` }} />
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
           {slots.map((slot, idx) => {
             if (!slot) {
               return (
                 <div
                   key={idx}
-                  className="flex h-40 flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/80 bg-[#090d16]/60 text-xs text-slate-500"
+                  className="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-700/80 bg-[#090d16]/60 text-sm text-slate-500"
                 >
-                  <span>슬롯 {idx + 1}</span>
+                  슬롯 {idx + 1}
                 </div>
               );
             }
             const { unit, isFiveStar, star, dpsStr } = slot;
             const gm = getGradeMeta(unit.grade);
             const effCost = getEffectiveCost(unit, isFiveStar || star >= 5);
+            const apt = unitAptitudes[unit.id] ?? { el1: "", cnt1: 0, el2: "", cnt2: 0 };
 
             return (
-              <div
-                key={unit.id}
-                className={`relative flex flex-col justify-between gap-1.5 rounded-xl border bg-[#090d16] p-2 ${gm.border}`}
-              >
-                <div className="flex items-start justify-between">
-                  <SmallIcon icon={unit.icon} alt={unit.name} />
-                  <div className="flex flex-col items-end gap-1">
-                    <button
-                      onClick={() => removeSlot(idx)}
-                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                    >
-                      ✕
-                    </button>
-                    <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                      기 {effCost}
-                    </span>
+              <div key={unit.id} className={`flex flex-col justify-between gap-2 rounded-xl border bg-[#090d16] p-2.5 ${gm.border}`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <SmallIcon icon={unit.icon} alt={unit.name} />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-white">{unit.name}</div>
+                      <div className="text-xs font-semibold text-amber-300">기 {effCost}</div>
+                    </div>
                   </div>
+                  <button
+                    onClick={() => removeSlot(idx)}
+                    className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                  >
+                    ✕
+                  </button>
                 </div>
 
-                <div className="truncate text-center text-xs font-bold text-slate-100">{unit.name}</div>
-
-                <div className="flex items-center gap-1 text-[10px]">
-                  <span className="text-slate-400">성</span>
+                {/* 성급 & 표기 공격력 */}
+                <div className="flex items-center gap-1.5">
                   <input
                     type="number"
                     min={0}
                     max={20}
                     value={star}
                     onChange={(e) => updateSlotStar(idx, Number(e.target.value) || 0)}
-                    className="w-10 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-center font-bold text-amber-300"
+                    className="w-12 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1 text-center text-sm font-bold text-amber-300"
                   />
-                  <span className="text-slate-500">({star * 10}렙)</span>
+                  <span className="text-xs text-slate-400 shrink-0">성</span>
+                  <input
+                    type="text"
+                    value={dpsStr}
+                    onChange={(e) => updateSlotDps(idx, e.target.value)}
+                    placeholder="863.9a"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-right font-mono text-sm font-bold text-white"
+                  />
                 </div>
 
-                <input
-                  type="text"
-                  value={dpsStr}
-                  onChange={(e) => updateSlotDps(idx, e.target.value)}
-                  placeholder="예: 12.5B"
-                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-right font-mono text-[11px] text-white focus:border-amber-400 focus:outline-none"
-                />
+                {/* 장수별 복합 자질 (예: 화염2 + 금속3) */}
+                <div className="space-y-1 border-t border-slate-800 pt-1.5">
+                  <div className="flex gap-1">
+                    <select
+                      value={apt.el1}
+                      onChange={(e) => updateUnitApt(unit.id, { el1: e.target.value })}
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-1 py-1 text-xs text-slate-200"
+                    >
+                      <option value="">자질1 없음</option>
+                      {aptitudeSets.map((a) => (
+                        <option key={a.id} value={a.element}>{a.name.replace(" 속성", "")}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={apt.cnt1}
+                      onChange={(e) => updateUnitApt(unit.id, { cnt1: Number(e.target.value) || 0 })}
+                      className="w-14 rounded border border-slate-700 bg-slate-900 px-1 py-1 text-xs text-amber-300"
+                    >
+                      <option value={0}>0</option>
+                      <option value={2}>2셋</option>
+                      <option value={3}>3셋</option>
+                      <option value={4}>4셋</option>
+                      <option value={5}>5셋</option>
+                    </select>
+                  </div>
+                  <div className="flex gap-1">
+                    <select
+                      value={apt.el2}
+                      onChange={(e) => updateUnitApt(unit.id, { el2: e.target.value })}
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-1 py-1 text-xs text-slate-200"
+                    >
+                      <option value="">자질2 없음</option>
+                      {aptitudeSets.map((a) => (
+                        <option key={a.id} value={a.element}>{a.name.replace(" 속성", "")}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={apt.cnt2}
+                      onChange={(e) => updateUnitApt(unit.id, { cnt2: Number(e.target.value) || 0 })}
+                      className="w-14 rounded border border-slate-700 bg-slate-900 px-1 py-1 text-xs text-amber-300"
+                    >
+                      <option value={0}>0</option>
+                      <option value={2}>2셋</option>
+                      <option value={3}>3셋</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* 대장군/대군기/6속성 자질 + 4모드 클리어 판정 */}
+      {/* 중단: 좌측(프로필 능력치 & 대장군/대군기) / 우측(4모드 자동 클리어 판정) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* 좌: 스탯 버킷 */}
+        {/* 좌: 프로필 능력치 (인게임 순서 그대로, 큰 글씨) */}
         <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4 lg:col-span-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-amber-300">대장군 · 대군기 · 6속성 자질</h2>
-            <span className="text-[11px] text-slate-400">슬롯 {currentGg?.bannerSlotCount ?? 0}개 해금</span>
+            <h2 className="text-base font-bold text-amber-300">프로필 능력치 & 대군기 (자동 저장)</h2>
+            <button
+              onClick={() => setProfileOpen((v) => !v)}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200"
+            >
+              {profileOpen ? "접기" : "펼치기"}
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="text-slate-400">대장군 레벨 (4레벨 시 대군기 2개)</span>
+          {profileOpen && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {[
+                { k: "critRatePct", label: "치명타 확률 (%)" },
+                { k: "critDmgPct", label: "치명타 피해 (%)" },
+                { k: "aspdPct", label: "공격속도 증가 (%)" },
+                { k: "normalDmgPct", label: "일반 공격 피증 (%)" },
+                { k: "skDmgPct", label: "스킬 피해 증가 (%)" },
+                { k: "skFinalPct", label: "스킬 최종 증가 (%)" },
+                { k: "bossDmgPct", label: "적장 피해 증가 (%)" },
+                { k: "cdRedPct", label: "스킬 쿨타임 감소 (%)" },
+                { k: "ultDmgPct", label: "오의 피해 증가 (%)" },
+                { k: "arpenPct", label: "방어력 관통 (%)" },
+                { k: "baseHp", label: "기본 체력" },
+                { k: "hpIncPct", label: "체력 증가 (%)" },
+              ].map((item) => (
+                <label key={item.k} className="flex flex-col gap-1">
+                  <span className="text-xs text-slate-300">{item.label}</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={profile[item.k as keyof ProfileStats]}
+                    onChange={(e) => updateProfile(item.k as keyof ProfileStats, Number(e.target.value) || 0)}
+                    className="rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-sm font-bold text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+
+          {/* 대장군 & 대군기 */}
+          <div className="grid grid-cols-1 gap-2.5 border-t border-slate-800 pt-3 sm:grid-cols-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-slate-300">대장군 레벨</span>
               <select
                 value={ggLevel}
                 onChange={(e) => setGgLevel(Number(e.target.value) || 0)}
-                className="rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-slate-100"
+                className="rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-sm text-white"
               >
                 {ggLevels.map((g) => (
                   <option key={g.level} value={g.level}>
-                    Lv.{g.level} (공/체/방 +{g.atkB}% · 군기 {g.bannerSlotCount}개)
+                    Lv.{g.level} (군기 {g.bannerSlotCount}개)
                   </option>
                 ))}
               </select>
             </label>
-
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="text-slate-400">추가 개별 자질 / 보유효과 (AtkB %)</span>
-              <input
-                type="number"
-                value={extraAtkBPct}
-                onChange={(e) => setExtraAtkBPct(Number(e.target.value) || 0)}
-                className="rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-slate-100"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {Array.from({ length: currentGg?.bannerSlotCount ?? 0 }).map((_, i) => (
-              <label key={i} className="flex flex-col gap-1 text-xs">
-                <span className="text-slate-400">대군기 슬롯 #{i + 1}</span>
+              <label key={i} className="flex flex-col gap-1">
+                <span className="text-xs text-slate-300">대군기 #{i + 1}</span>
                 <select
                   value={selectedBannerIds[i] ?? ""}
                   onChange={(e) => {
@@ -676,12 +873,12 @@ export default function DeckSimulator({
                     next[i] = e.target.value;
                     setSelectedBannerIds(next);
                   }}
-                  className="rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-xs text-slate-100"
+                  className="rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-sm text-white"
                 >
                   <option value="">미장착</option>
                   {banners.map((b) => (
                     <option key={b.id} value={b.id}>
-                      [{b.grade}] {b.name}
+                      {b.name}
                     </option>
                   ))}
                 </select>
@@ -689,65 +886,34 @@ export default function DeckSimulator({
             ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-2 border-t border-slate-800/80 pt-3 text-xs">
-            <label className="flex flex-col gap-1">
-              <span className="text-slate-400">6속성 자질</span>
-              <select
-                value={aptElement}
-                onChange={(e) => setAptElement(e.target.value)}
-                className="rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-slate-100"
-              >
-                {aptitudeSets.map((a) => (
-                  <option key={a.id} value={a.element}>
-                    {a.name} ({a.stat})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-slate-400">세트 수</span>
-              <select
-                value={aptSetCount}
-                onChange={(e) => setAptSetCount(Number(e.target.value) || 0)}
-                className="rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-slate-100"
-              >
-                <option value={0}>미적용</option>
-                <option value={2}>2세트</option>
-                <option value={3}>3세트</option>
-                <option value={4}>4세트</option>
-                <option value={5}>5세트</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-            <div className="rounded-xl border border-slate-800 bg-[#090d16] p-2">
-              <div className="text-slate-500">기본 합</div>
-              <div className="font-bold text-white">{formatAlphaNumber(dpsMetrics.baseDpsSum, unitBase)}</div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl border border-slate-800 bg-[#090d16] p-2.5">
+              <div className="text-xs text-slate-400">평타 합산 DPS</div>
+              <div className="text-base font-bold text-sky-400">{formatAlphaNumber(dpsMetrics.normalDpsSum, unitBase)}</div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-[#090d16] p-2">
-              <div className="text-slate-500">B (대장군/자질)</div>
-              <div className="font-bold text-sky-400">×{dpsMetrics.bucketBMul.toFixed(2)}</div>
+            <div className="rounded-xl border border-slate-800 bg-[#090d16] p-2.5">
+              <div className="text-xs text-slate-400">스킬/오의 DPS</div>
+              <div className="text-base font-bold text-emerald-400">{formatAlphaNumber(dpsMetrics.skillDpsSum, unitBase)}</div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-[#090d16] p-2">
-              <div className="text-slate-500">C×D (세트/군기)</div>
-              <div className="font-bold text-emerald-400">×{(dpsMetrics.bucketCMul * dpsMetrics.bucketDMul).toFixed(2)}</div>
-            </div>
-            <div className="rounded-xl border border-amber-500/30 bg-[#090d16] p-2">
-              <div className="text-amber-300">최종 DPS</div>
-              <div className="font-bold text-amber-400">{formatAlphaNumber(dpsMetrics.finalDeckDps, unitBase)}</div>
+            <div className="rounded-xl border border-amber-500/40 bg-[#090d16] p-2.5">
+              <div className="text-xs text-amber-300">7인 총 DPS</div>
+              <div className="text-base font-extrabold text-amber-400">{formatAlphaNumber(dpsMetrics.totalDps, unitBase)}</div>
             </div>
           </div>
         </div>
 
-        {/* 우: 4모드 클리어 판정 */}
-        <div className="space-y-3 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4 lg:col-span-6">
-          <div className="grid grid-cols-4 gap-1 rounded-xl border border-slate-800 bg-[#090d16] p-1 text-xs font-semibold">
+        {/* 우: 4모드 자동 클리어 판정 (기준 보스 제거) */}
+        <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4 lg:col-span-6">
+          <div className="grid grid-cols-4 gap-1 rounded-xl border border-slate-800 bg-[#090d16] p-1 text-sm font-semibold">
             {MODE_LABELS.map((m) => (
               <button
                 key={m.key}
-                onClick={() => setMode(m.key)}
-                className={`rounded-lg py-1.5 transition ${mode === m.key ? "bg-amber-400 text-slate-950 font-bold" : "text-slate-400 hover:text-white"}`}
+                onClick={() => {
+                  setMode(m.key);
+                  if (m.key === "stage") setTimeLimitSec(30);
+                  else setTimeLimitSec(60);
+                }}
+                className={`rounded-lg py-2 transition ${mode === m.key ? "bg-amber-400 text-slate-950 font-bold" : "text-slate-400 hover:text-white"}`}
               >
                 {m.label}
               </button>
@@ -755,24 +921,24 @@ export default function DeckSimulator({
           </div>
 
           {mode === "stage" && (
-            <div className="space-y-2 text-xs">
+            <div className="space-y-2.5">
               <div className="flex items-end gap-2">
                 <label className="flex-1">
-                  <span className="text-slate-400">스테이지 번호 (1 ~ {activeStageData.maxStage})</span>
+                  <span className="text-xs text-slate-300">스테이지 번호 (1 ~ {activeStageData.maxStage})</span>
                   <input
                     type="number"
                     min={1}
                     max={activeStageData.maxStage}
                     value={stageNum}
                     onChange={(e) => setStageNum(Math.max(1, Number(e.target.value) || 1))}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 font-bold text-white"
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-base font-bold text-white"
                   />
                 </label>
                 {[-100, -10, 10, 100].map((d) => (
                   <button
                     key={d}
                     onClick={() => setStageNum((prev) => Math.max(1, Math.min(activeStageData.maxStage, prev + d)))}
-                    className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] hover:bg-slate-700"
+                    className="rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-bold hover:bg-slate-700"
                   >
                     {d > 0 ? `+${d}` : d}
                   </button>
@@ -782,82 +948,52 @@ export default function DeckSimulator({
               <select
                 value=""
                 onChange={(e) => e.target.value && setStageNum(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 text-amber-300"
+                className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-sm text-amber-300"
               >
                 <option value="">-- 톱니 벽 보스 바로가기 ({activeStageData.gateBosses.length}개) --</option>
-                {activeStageData.gateBosses.slice(0, 120).map((g) => (
+                {activeStageData.gateBosses.slice(0, 200).map((g) => (
                   <option key={g.stage} value={g.stage}>
                     {g.stage}스테이지 [HP ×{g.hpMul}] {g.memo}
                   </option>
                 ))}
               </select>
-
-              <div className="grid grid-cols-2 gap-2">
-                <label>
-                  <span className="text-slate-400">기준 스테이지</span>
-                  <input
-                    type="number"
-                    value={calibStage}
-                    onChange={(e) => setCalibStage(Math.max(1, Number(e.target.value) || 1))}
-                    className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1 text-white"
-                  />
-                </label>
-                <label>
-                  <span className="text-slate-400">기준 보스 HP</span>
-                  <input
-                    type="text"
-                    value={calibHpStr}
-                    onChange={(e) => setCalibHpStr(e.target.value)}
-                    className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1 text-white"
-                  />
-                </label>
-              </div>
             </div>
           )}
 
           {mode === "skirmish" && (
-            <div className="space-y-2.5 text-xs">
+            <div className="space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <label>
-                  <span className="text-slate-400">격전 단계 (1 ~ 50단계)</span>
-                  <div className="mt-1 flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={clashTier}
-                      onChange={(e) => setClashTier(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
-                      className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 font-bold text-white"
-                    />
-                    <button onClick={() => setClashTier((v) => Math.max(1, v - 1))} className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5">-1</button>
-                    <button onClick={() => setClashTier((v) => Math.min(50, v + 1))} className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5">+1</button>
-                  </div>
+                  <span className="text-xs text-slate-300">격전 단계 (1~50단계)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={clashTier}
+                    onChange={(e) => setClashTier(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-base font-bold text-white"
+                  />
                 </label>
                 <label>
-                  <span className="text-slate-400">목표 웨이브 (단계 내 1~10웨이브)</span>
+                  <span className="text-xs text-slate-300">목표 웨이브</span>
                   <select
                     value={clashWave}
                     onChange={(e) => setClashWave(Number(e.target.value) || 10)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-1.5 text-white"
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-sm text-white"
                   >
                     {activeClashWaves.map((w) => (
-                      <option key={w.wave} value={w.wave}>
-                        {w.wave}웨이브까지 (×{w.statMul} · {w.totalMonsters}마리)
-                      </option>
+                      <option key={w.wave} value={w.wave}>{w.wave}웨이브까지 (×{w.statMul})</option>
                     ))}
                   </select>
                 </label>
               </div>
-
-              <div className="grid grid-cols-5 gap-1">
+              <div className="grid grid-cols-5 gap-1.5">
                 {clearSim.clashWaveBreakdown.map((wb) => (
                   <button
                     key={wb.wave}
                     onClick={() => setClashWave(wb.wave)}
-                    className={`rounded border py-1 text-center text-[11px] font-bold transition ${
-                      wb.cleared
-                        ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
-                        : "border-slate-800 bg-[#090d16] text-slate-500"
+                    className={`rounded-lg border py-1.5 text-xs font-bold ${
+                      wb.cleared ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300" : "border-slate-800 bg-[#090d16] text-slate-500"
                     } ${wb.wave === clashWave ? "ring-1 ring-amber-400" : ""}`}
                   >
                     {wb.wave}W
@@ -868,56 +1004,40 @@ export default function DeckSimulator({
           )}
 
           {mode === "trial" && (
-            <div className="space-y-2 text-xs">
-              <label className="block">
-                <span className="text-slate-400">시련 단계 (1 ~ {activeTrialStages.length}단계 · 실공식 자동 계산)</span>
-                <select
-                  value={trialFloor}
-                  onChange={(e) => setTrialFloor(Number(e.target.value) || 1)}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-white"
-                >
-                  {activeTrialStages.map((t) => (
-                    <option key={t.floor} value={t.floor}>
-                      시련 {t.floor}단계 (보스 ID: {t.monsterUnitId})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+            <label className="block">
+              <span className="text-xs text-slate-300">시련 단계 (1 ~ {activeTrialStages.length}단계)</span>
+              <select
+                value={trialFloor}
+                onChange={(e) => setTrialFloor(Number(e.target.value) || 1)}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-sm text-white"
+              >
+                {activeTrialStages.map((t) => (
+                  <option key={t.floor} value={t.floor}>시련 {t.floor}단계</option>
+                ))}
+              </select>
+            </label>
           )}
 
           {mode === "overlord" && (
-            <div className="space-y-2.5 text-xs">
-              <div className="flex items-end gap-2">
-                <label className="flex-1">
-                  <span className="text-slate-400">패왕결전 단계 (1 ~ 50단계 · 실공식 자동 계산)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={overlordTier}
-                    onChange={(e) => setOverlordTier(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 font-bold text-white"
-                  />
-                </label>
-                {[-5, -1, 1, 5].map((d) => (
-                  <button
-                    key={d}
-                    onClick={() => setOverlordTier((v) => Math.max(1, Math.min(50, v + d)))}
-                    className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] hover:bg-slate-700"
-                  >
-                    {d > 0 ? `+${d}` : d}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-5 gap-1">
+            <div className="space-y-2.5">
+              <label className="block">
+                <span className="text-xs text-slate-300">패왕결전 단계 (1~50단계)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={overlordTier}
+                  onChange={(e) => setOverlordTier(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-2 text-base font-bold text-white"
+                />
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
                 {activeHegemonPhases.map((p) => {
                   const hit = clearSim.hpRatioPct >= p.hpPercent;
                   return (
                     <div
                       key={p.phase}
-                      className={`rounded border py-1 text-center text-[11px] font-bold ${
+                      className={`rounded-lg border py-1.5 text-center text-xs font-bold ${
                         hit ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300" : "border-slate-800 bg-[#090d16] text-slate-500"
                       }`}
                     >
@@ -929,94 +1049,81 @@ export default function DeckSimulator({
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-2 text-xs">
+          <div className="grid grid-cols-2 gap-2.5">
             <label>
-              <span className="text-slate-400">제한시간(초)</span>
-              <input type="number" value={timeLimitSec} onChange={(e) => setTimeLimitSec(Number(e.target.value) || 60)} className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#090d16] px-2 py-1 text-white" />
+              <span className="text-xs text-slate-300">제한시간 (초 · 스테이지 기본 30초)</span>
+              <input type="number" value={timeLimitSec} onChange={(e) => setTimeLimitSec(Number(e.target.value) || 30)} className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 text-sm font-bold text-white" />
             </label>
             <label>
-              <span className="text-slate-400">방어력 관통(%)</span>
-              <input type="number" value={arpenPct} onChange={(e) => setArpenPct(Number(e.target.value) || 0)} className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#090d16] px-2 py-1 text-white" />
-            </label>
-            <label>
-              <span className="text-slate-400">적 받피감(%)</span>
-              <input type="number" value={recvRedPct} onChange={(e) => setRecvRedPct(Number(e.target.value) || 0)} className="mt-0.5 w-full rounded-lg border border-slate-700 bg-[#090d16] px-2 py-1 text-white" />
+              <span className="text-xs text-slate-300">적 받피감 (%)</span>
+              <input type="number" value={recvRedPct} onChange={(e) => setRecvRedPct(Number(e.target.value) || 0)} className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 text-sm font-bold text-white" />
             </label>
           </div>
 
-          {/* 클리어 판정 박스 */}
-          <div className="space-y-2 rounded-xl border border-slate-800 bg-[#090d16] p-3">
-            <div className="flex items-center justify-between">
+          {/* 딜 + 생존 동시 클리어 판정 박스 */}
+          <div className="space-y-3 rounded-xl border border-slate-800 bg-[#090d16] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] text-slate-400">{clearSim.label}</div>
-                <div className={`text-lg font-extrabold ${clearSim.canClear ? "text-emerald-400" : "text-rose-400"}`}>
-                  {clearSim.canClear ? "클리어 가능" : "클리어 불가"}
+                <div className="text-xs text-slate-400">{clearSim.label}</div>
+                <div className={`text-2xl font-extrabold ${clearSim.canClear && clearSim.canSurvive ? "text-emerald-400" : "text-rose-400"}`}>
+                  {clearSim.canClear && clearSim.canSurvive
+                    ? "클리어 가능"
+                    : !clearSim.canClear
+                    ? "화력(DPS) 부족"
+                    : "생존력 부족 (보스 공 높음)"}
                 </div>
               </div>
-              <span
-                className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${
-                  clearSim.canClear
-                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                    : "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                }`}
-              >
-                {clearSim.bottleneck}
-              </span>
+              <div className="flex gap-1.5">
+                <span className={`rounded-full border px-3 py-1 text-xs font-bold ${clearSim.canClear ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300" : "border-rose-500/40 bg-rose-500/15 text-rose-300"}`}>
+                  딜 {clearSim.canClear ? "통과" : "부족"}
+                </span>
+                <span className={`rounded-full border px-3 py-1 text-xs font-bold ${clearSim.canSurvive ? "border-sky-500/40 bg-sky-500/15 text-sky-300" : "border-rose-500/40 bg-rose-500/15 text-rose-300"}`}>
+                  생존 {clearSim.canSurvive ? "안정" : "위험"}
+                </span>
+              </div>
             </div>
 
             {clearSim.memo && (
-              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
                 {clearSim.memo}
               </div>
             )}
 
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-              <div
-                className={`h-full transition-all ${clearSim.canClear ? "bg-emerald-500" : "bg-rose-500"}`}
-                style={{ width: `${Math.min(100, clearSim.hpRatioPct)}%` }}
-              />
+            <div className="h-3 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className={`h-full transition-all ${clearSim.canClear ? "bg-emerald-500" : "bg-rose-500"}`} style={{ width: `${Math.min(100, clearSim.hpRatioPct)}%` }} />
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
-              <div><span className="text-slate-500">목표 HP:</span> <span className="font-bold text-rose-400">{formatAlphaNumber(clearSim.hp, unitBase)}</span></div>
-              <div><span className="text-slate-500">누적 딜:</span> <span className="font-bold text-amber-400">{formatAlphaNumber(clearSim.totalDamageInWindow, unitBase)}</span></div>
-              <div><span className="text-slate-500">적 방어/K:</span> <span className="font-bold text-sky-300">{formatAlphaNumber(clearSim.enemyDef, unitBase)} ({clearSim.defRedPct.toFixed(0)}%↓)</span></div>
-              <div><span className="text-slate-500">예상:</span> <span className="font-bold text-white">{clearSim.estimatedClearSec ? `${clearSim.estimatedClearSec.toFixed(1)}초` : "-"}</span></div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
+              <div><div className="text-slate-400">보스 체력</div><div className="text-sm font-bold text-rose-400">{formatAlphaNumber(clearSim.hp, unitBase)}</div></div>
+              <div><div className="text-slate-400">보스 공격력</div><div className="text-sm font-bold text-orange-400">{formatAlphaNumber(clearSim.bossAtk, unitBase)}</div></div>
+              <div><div className="text-slate-400">{timeLimitSec}초 누적 딜</div><div className="text-sm font-bold text-amber-400">{formatAlphaNumber(clearSim.totalDamageInWindow, unitBase)}</div></div>
+              <div><div className="text-slate-400">예상 격파</div><div className="text-sm font-bold text-white">{clearSim.estimatedClearSec ? `${clearSim.estimatedClearSec.toFixed(1)}초` : "-"}</div></div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 기존 실시간 시너지 분석 대시보드 유지 */}
+      {/* 기존 시너지 & 상태이상 매트릭스 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4">
-          <h2 className="text-sm font-bold text-amber-300">특성 통일 & 대군기 시너지</h2>
+        <div className="space-y-3 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4">
+          <h2 className="text-base font-bold text-amber-300">특성 통일 & 대군기 시너지</h2>
           {analysis.tendencyCounts.length === 0 ? (
             <p className="text-xs text-slate-500">장수를 배치하면 특성 시너지가 표시됩니다.</p>
           ) : (
             <div className="flex flex-wrap gap-2">
-              {analysis.tendencyCounts.map((t) => {
-                const isFive = t.count >= 5;
-                return (
-                  <div
-                    key={t.key}
-                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
-                      isFive ? "border-amber-400/60 bg-amber-500/15 font-bold text-amber-200" : "border-slate-700/80 bg-[#090d16] text-slate-300"
-                    }`}
-                  >
-                    <span>#{t.label}</span>
-                    <span className={isFive ? "text-amber-300" : "text-slate-400"}>{t.count}명</span>
-                    {isFive && (
-                      <span className="ml-1 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
-                        5인 대군기 활성
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+              {analysis.tendencyCounts.map((t) => (
+                <div
+                  key={t.key}
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                    t.count >= 5 ? "border-amber-400/60 bg-amber-500/15 font-bold text-amber-200" : "border-slate-700/80 bg-[#090d16] text-slate-300"
+                  }`}
+                >
+                  <span>#{t.label}</span>
+                  <span>{t.count}명</span>
+                </div>
+              ))}
             </div>
           )}
-
           <div className="flex flex-wrap gap-2 border-t border-slate-800/80 pt-3 text-xs">
             <span className="rounded-md bg-slate-800/80 px-2.5 py-1 text-slate-300">
               공격 {analysis.roleCounts.Attack} · 방어 {analysis.roleCounts.Defense} · 지원 {analysis.roleCounts.Support}
@@ -1025,41 +1132,20 @@ export default function DeckSimulator({
               {analysis.hasTank ? "✓ 탱커 확보" : "탱커 없음"}
             </span>
             <span className={`rounded-md px-2.5 py-1 ${analysis.hasHealer ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"}`}>
-              {analysis.hasHealer ? "✓ 치유/보호막 확보" : "! 유지력(힐) 부족"}
-            </span>
-            <span className={`rounded-md px-2.5 py-1 ${analysis.hasKnockback ? "bg-amber-500/15 text-amber-300" : "bg-slate-800 text-slate-500"}`}>
-              {analysis.hasKnockback ? "✓ 보스 넉백 브레이크" : "넉백 없음"}
+              {analysis.hasHealer ? "✓ 치유/보호막 확보" : "! 유지력 부족"}
             </span>
           </div>
-
-          {analysis.activeBanners.filter((b) => b.partyCountMin > 0).length > 0 && (
-            <div className="space-y-1.5 border-t border-slate-800/80 pt-3">
-              <div className="text-xs font-semibold text-slate-300">발동 가능한 조건부 대군기</div>
-              <div className="flex flex-wrap gap-1.5">
-                {analysis.activeBanners
-                  .filter((b) => b.partyCountMin > 0)
-                  .slice(0, 6)
-                  .map((b) => (
-                    <span key={b.id} className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200">
-                      {b.name} ({b.stats.map((s, i) => `${s} +${b.values[i]}%`).join(", ")})
-                    </span>
-                  ))}
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="space-y-3 rounded-2xl border border-slate-800/80 bg-[#0f1624] p-4">
-          <h2 className="text-sm font-bold text-amber-300">상태이상 & 유틸 연계 매트릭스</h2>
+          <h2 className="text-base font-bold text-amber-300">상태이상 & 유틸 연계 매트릭스</h2>
           <div className="grid grid-cols-2 gap-2">
             {analysis.statusMatrix.map((item) => {
               const active = item.providers.length > 0;
               return (
                 <div
                   key={item.key}
-                  className={`rounded-xl border px-3 py-2 text-xs ${
-                    active ? item.color : "border-slate-800 bg-[#090d16]/50 text-slate-600"
-                  }`}
+                  className={`rounded-xl border px-3 py-2 text-xs ${active ? item.color : "border-slate-800 bg-[#090d16]/50 text-slate-600"}`}
                 >
                   <div className="flex items-center justify-between font-semibold">
                     <span>{item.label}</span>
@@ -1083,29 +1169,13 @@ export default function DeckSimulator({
             placeholder="장수 이름, 특성(패기/용맹), 상태이상(출조/넉백) 검색..."
             className="w-full rounded-xl border border-slate-700/80 bg-[#090d16] px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
           />
-          <select
-            value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value)}
-            className="rounded-xl border border-slate-700/80 bg-[#090d16] px-3 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
-          >
+          <select value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value)} className="rounded-xl border border-slate-700/80 bg-[#090d16] px-3 py-2 text-xs text-slate-200">
             <option value="ALL">등급: 전체</option>
-            {filterOptions.grades.map((g) => (
-              <option key={g} value={g}>
-                {getGradeMeta(g).label}
-              </option>
-            ))}
+            {filterOptions.grades.map((g) => (<option key={g} value={g}>{getGradeMeta(g).label}</option>))}
           </select>
-          <select
-            value={tendencyFilter}
-            onChange={(e) => setTendencyFilter(e.target.value)}
-            className="rounded-xl border border-slate-700/80 bg-[#090d16] px-3 py-2 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
-          >
+          <select value={tendencyFilter} onChange={(e) => setTendencyFilter(e.target.value)} className="rounded-xl border border-slate-700/80 bg-[#090d16] px-3 py-2 text-xs text-slate-200">
             <option value="ALL">특성: 전체</option>
-            {filterOptions.tendencies.map((t) => (
-              <option key={t} value={t}>
-                {tTendency(t)}
-              </option>
-            ))}
+            {filterOptions.tendencies.map((t) => (<option key={t} value={t}>{tTendency(t)}</option>))}
           </select>
         </div>
 
@@ -1120,7 +1190,7 @@ export default function DeckSimulator({
               <button
                 key={unit.id}
                 onClick={() => toggleUnit(unit)}
-                className={`flex items-center gap-2 rounded-xl border p-2 text-left transition active:scale-[0.98] sm:gap-2.5 sm:p-2.5 ${
+                className={`flex items-center gap-2 rounded-xl border p-2 text-left transition ${
                   picked ? "border-amber-400 bg-amber-500/15" : "border-slate-800 bg-[#090d16] hover:border-slate-600"
                 }`}
               >
@@ -1132,9 +1202,6 @@ export default function DeckSimulator({
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
                     {tCamp(unit.camp)} · <span className="text-amber-300">기 {displayCost}</span>
-                  </div>
-                  <div className="mt-0.5 truncate text-[10px] text-slate-500">
-                    {unit.tendency.map((t) => `#${tTendency(t)}`).join(" ")}
                   </div>
                 </div>
               </button>
